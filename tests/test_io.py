@@ -5,24 +5,24 @@ import mne
 import numpy as np
 import pytest
 
-from ersjepa import plan, store
-from ersjepa.channels import correct, from_name, unit_factor, unit_ok
+from ersjepa import plan, report, sources, store
+from ersjepa.channels import correct, from_name, is_contact, unit_factor, unit_ok
 from ersjepa.config import load_signals
 from ersjepa.edf import EDF
-from ersjepa.preprocess import resample
-from ersjepa.readers import Rules, read_edf
+from ersjepa.preprocess import min_seconds, resample
+from ersjepa.readers import Rules, read_edf, read_record
 from ersjepa.worker import process
 
 SIG = load_signals()
 
 
-def write_edf(path, signals, rec_dur=1.0, bdf=False):
+def write_edf(path, signals, rec_dur=1.0, bdf=False, reserved=""):
     """signals: [(名字, 单位, 物理最小, 物理最大, 每个数据记录的采样数, 数字值数组)]"""
     n = len(signals)
     n_rec = len(signals[0][5]) // signals[0][4]
     pad = lambda s, w: str(s).ljust(w)[:w].encode("ascii")
     dm, dM = (-8388608, 8388607) if bdf else (-32768, 32767)
-    h = (b"\xffBIOSEMI" if bdf else pad("0", 8)) + pad("X", 80) + pad("Startdate", 80) + pad("01.01.20", 8) + pad("00.00.00", 8) + pad(256 * (n + 1), 8) + pad("", 44) + pad(n_rec, 8) + pad(rec_dur, 8) + pad(n, 4)
+    h = (b"\xffBIOSEMI" if bdf else pad("0", 8)) + pad("X", 80) + pad("Startdate", 80) + pad("01.01.20", 8) + pad("00.00.00", 8) + pad(256 * (n + 1), 8) + pad(reserved, 44) + pad(n_rec, 8) + pad(rec_dur, 8) + pad(n, 4)
     for w, f in ((16, lambda s: s[0]), (80, lambda s: ""), (8, lambda s: s[1]), (8, lambda s: s[2]), (8, lambda s: s[3]), (8, lambda s: dm), (8, lambda s: dM), (80, lambda s: ""), (8, lambda s: s[4]), (32, lambda s: "")):
         h += b"".join(pad(f(s), w) for s in signals)
     with open(path, "wb") as fh:
@@ -68,6 +68,76 @@ def test_tail_padding_is_trimmed(tmp_path):
 
 def test_ecg_lead_names():
     assert {from_name(n) for n in ("I", "II", "III", "AVR", "aVL", "aVF", "V1", "V6", "MLII", "ECG II")} == {"ecg"}
+
+
+def _onset_channel(onsets, n=16):
+    """EDF+ 的标注通道：每个数据记录开头写自己的起始时间。"""
+    b = b"".join(f"+{t:g}".encode() + b"\x14\x14\x00" + b"\x00" * (2 * n - len(f"+{t:g}") - 3) for t in onsets)
+    return ("EDF Annotations", "", -1, 1, n, np.frombuffer(b, "<i2"))
+
+
+@pytest.mark.parametrize("gap", [0, 30])
+def test_discontinuous_edf(tmp_path, gap):
+    """标着 EDF+D：没有真断点的当一整段；真断开的分段处理，互不影响。"""
+    rng = np.random.default_rng(7)
+    x = rng.integers(-3000, 3000, size=200 * 40)
+    on = [k + (gap if k >= 15 else 0) for k in range(40)]
+    p = str(tmp_path / "d.edf")
+    write_edf(p, [("EEG Cz", "uV", -500, 500, 200, x), _onset_channel(on)], reserved="EDF+D")
+    r = read_edf(p, Rules(SIG))
+    assert [(g.n, g.start) for g in r.groups] == ([(8000, 0.0)] if gap == 0 else [(3000, 0.0), (5000, 45.0)])
+    assert r.info["discontinuous"] == bool(gap)
+    whole = EDF(p).physical(0)
+    got = np.concatenate([g.get(np.array([0]))[0] for g in r.groups])
+    assert np.allclose(got, whole) and np.allclose(r.groups[-1].get(np.array([0]), 100, 300)[0], whole[(3000 if gap else 0) + 100:(3000 if gap else 0) + 300])
+
+
+def test_bipolar_contacts_match_the_table(tmp_path):
+    """颅内记录：文件里是双极名、表里是单个触点；表里没有的触点名标 unlisted；直流口不收，但要留下记录。"""
+    rng = np.random.default_rng(8)
+    d = tmp_path / "sub-01" / "ieeg"
+    d.mkdir(parents=True)
+    sig = lambda n: (n, "uV", -500, 500, 500, rng.integers(-3000, 3000, 500 * 20))
+    write_edf(str(d / "sub-01_task-x_ieeg.edf"), [sig("POL B1-B2"), sig("POL B2-B3"), sig("POL Q7"), sig("POL DC01")])
+    (d / "sub-01_task-x_channels.tsv").write_text("name\ttype\tunits\tstatus\nB1\tECOG\tuV\tgood\nB2\tECOG\tuV\tgood\nB3\tECOG\tuV\tbad\n")
+    (d / "sub-01_electrodes.tsv").write_text("name\tx\ty\tz\nB1\t0\t0\t0\nB2\t2\t0\t4\nB3\tn/a\tn/a\tn/a\n")
+    r = read_record(str(tmp_path), "sub-01/ieeg/sub-01_task-x_ieeg.edf", Rules(SIG), "bids")
+    g, = r.groups
+    assert (g.signal, g.names, g.status) == ("ieeg", ["B1-B2", "B2-B3", "POL Q7"], ["good", "bad", "unlisted"])
+    assert g.pos == [[1.0, 0.0, 2.0], None, None] and r.unused == ["POL DC01||500"]
+    assert is_contact("LA'12") and is_contact("RTMP1-RTMP2") and not any(map(is_contact, ("DC03", "EKG1", "V1", "Resp1", "Fz")))
+
+
+def test_unused_summary():
+    import pandas as pd
+    c = report.unused_channels(pd.DataFrame(dict(unused=["DC1|MISC|500; DC2|MISC|500", "", "SpO2||1"])))
+    assert c == {"DC#|MISC|500": 2, "SpO#||1": 1}
+
+
+@pytest.mark.parametrize("packed", [True, False])
+def test_large_manifest_fallback(monkeypatch, packed):
+    """清单太大时服务器报 413，改取压缩版；服务器可能已经替我们解开。"""
+    import gzip
+    import json
+    import requests
+    rows = json.dumps([dict(path="sub-1/a.edf", size="3", url="u", checksum_algorithm="md5", checksum="c")]).encode()
+
+    class R:
+        def __init__(self, content=b"", obj=None):
+            self.content, self.obj, self.status_code = content, obj, 413
+
+        def json(self):
+            return self.obj
+
+    def get(url, **kw):
+        if url.endswith("/nm1/"):
+            return R(obj=dict(latest="v1", versions=[dict(version="v1", manifest_url="/nm1/v1/manifest.json")]))
+        if url.endswith("manifest.json"):
+            raise requests.HTTPError(response=R())
+        return R(gzip.compress(rows) if packed else rows)
+
+    monkeypatch.setattr(sources, "_get", get)
+    assert sources.nemar("nm1") == [dict(path="sub-1/a.edf", size=3, url="u", algo="md5", checksum="c")]
 
 
 def test_pack_and_unpack(tmp_path):

@@ -71,7 +71,7 @@ def test_saturation_is_flagged_on_native_rate():
 
 def test_clamp_and_min_length():
     assert np.abs(load_window(np.array([[-500.0, 3.0]]), SIG["eeg"])).max() == 20
-    assert round(min_seconds(SIG["eeg"])) == 33 and round(min_seconds(SIG["egg_gastric"])) == 330 and min_seconds(SIG["ecg"]) < 8
+    assert min_seconds(SIG["eeg"]) == SIG["eeg"]["window"] and round(min_seconds(SIG["egg_gastric"])) == 330 and 5 < min_seconds(SIG["ecg"]) < 6
 
 
 @pytest.mark.parametrize("fs,fs_out,hi", [(256, 200, 75), (1024, 1000, 400), (256, 1000, 100), (1200, 200, 75), (48000, 8000, 3200), (58000 / 27, 1000, 400), (250.03, 200, 75), (2052.52, 1000, 400), (500, 200, 75)])

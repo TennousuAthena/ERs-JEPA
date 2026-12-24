@@ -88,7 +88,8 @@ def nemar(ref):
     except requests.HTTPError as e:
         if e.response.status_code != 413:
             raise
-        rows = json.loads(gzip.decompress(_get(url.replace("manifest.json", "files.json.gz")).content))      # 超过 3.8 万个文件
+        b = _get(url.replace("manifest.json", "files.json.gz")).content    # 文件太多（约 3.8 万个以上）时只有压缩版清单
+        rows = json.loads(gzip.decompress(b) if b[:2] == b"\x1f\x8b" else b)      # 服务器标了 Content-Encoding 时 requests 已经解开
     return [dict(path=f["path"], size=int(f["size"]), url=f.get("bytes_url") or f["url"], algo=f.get("checksum_algorithm", ""), checksum=f.get("checksum", "")) for f in rows]
 
 

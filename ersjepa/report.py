@@ -1,6 +1,8 @@
 """质量报告：每个数据集一张前后对比图和一份汇总数字。"""
 import json
 import os
+import re
+from collections import Counter
 
 import matplotlib
 
@@ -46,12 +48,27 @@ def figure(previews, title, path, per_signal=4):
     plt.close(fig)
 
 
+def unused_channels(records, top=25):
+    """没有处理的通道按名字归并计数（数字换成 #），排在前面的就是要核对有没有漏认的。"""
+    c = Counter()
+    for v in records["unused"].fillna(""):
+        for x in filter(None, v.split("; ")):
+            name, _, rest = x.partition("|")
+            c[re.sub(r"\d+", "#", name) + "|" + rest] += 1
+    return dict(c.most_common(top))
+
+
 def summary(groups, records, errors):
     """一个数据集的汇总数字。"""
     s = dict(records=int(len(records)), subjects=int(records["subject"].nunique()) if len(records) else 0, failed=len(errors), signals={})
     if len(records):
         s["hours"] = round(float(records["hours"].sum()), 2)
         s["empty"] = int((records["n_groups"] == 0).sum())
+        if "unused" in records:
+            used = int(groups["n_ch"].sum()) if len(groups) else 0
+            s["unused_channels_pct"] = round(100 * float(records["n_unused"].sum()) / max(used + float(records["n_unused"].sum()), 1), 1)
+            s["unused_channels"] = unused_channels(records)
+            s["too_short_hours"] = round(float(records["skipped_s"].sum()) / 3600, 2)
     if len(groups):
         for sig, g in groups.groupby("signal"):
             flagged = np.concatenate([np.asarray(v, float) for v in g["flagged"]])

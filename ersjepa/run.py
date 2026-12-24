@@ -1,7 +1,7 @@
 """主流程：下载 → 预处理 → 存谷歌网盘，三条线并行，按批断点续跑。
 
   python -m ersjepa.run --root /content/drive/MyDrive/ERs-JEPA --datasets .../datasets.csv
-  python -m ersjepa.run ... --only X-E08,O-327            只跑指定数据集
+  python -m ersjepa.run ... --only eegmmidb,ptbxl         只跑指定数据集
   python -m ersjepa.run ... --sample 3 --out /content/s   每个数据集只抽 3 条记录看效果，不存原始数据
 
 网盘上的目录：
@@ -304,14 +304,14 @@ class Dataset:
         self.log(f"[{self.uid}] 全部完成：{r['records']} 条，{r['subjects']} 人，{r.get('hours', 0)} 小时，失败 {r['failed']}，空 {r.get('empty', 0)}")
 
     def sample(self, n, folder):
-        """抽 n 条（跨受试者、优先小文件）处理并出图，用来先看效果。"""
+        """抽 n 条（跨受试者、大小居中）处理并出图，用来先看效果。最小的文件常常是残段，不能代表整套数据。"""
         pl = self.make_plan()
         us = [u for b in pl["batches"] for u in b["units"]]
         first = {}
         for u in sorted(us, key=lambda u: u["bytes"]):
             first.setdefault(u["subject"], u)
         cand = sorted(first.values(), key=lambda u: u["bytes"])
-        mid = [cand[int(i)] for i in sorted({round(x * (len(cand) - 1) / max(n - 1, 1) * 0.6) for x in range(n)})] if len(cand) >= n else (cand + [u for u in us if u not in cand])[:n]
+        mid = [cand[i] for i in sorted({round((0.25 + 0.5 * x / max(n - 1, 1)) * (len(cand) - 1)) for x in range(n)})] if len(cand) >= n else (cand + [u for u in us if u not in cand])[:n]
         files = pl["common"] + [f for u in mid for f in u["files"]]
         t = time.time()
         size, errs = fetch.download(files, self.src, self.a.threads, self.log)
@@ -355,17 +355,25 @@ def main(argv=None):
     if not a.sample:
         os.makedirs(os.path.join(a.root, "state"), exist_ok=True)
         quota = drive.Quota(os.path.join(a.root, "state", "uploads.jsonl"), a.daily_gb)
-    bad = []
-    for d in dss:
-        try:
-            x = Dataset(d, a, log, pool, quota)
-            if a.redo and only:
-                x.reset()
-            x.sample(a.sample, a.out) if a.sample else x.run()
-        except Exception as e:
-            bad.append(d["uid"])
-            log(f"[{d['uid']}] 跳过：{type(e).__name__}: {str(e)[:300]}")
-            shutil.rmtree(os.path.join(a.work, d["uid"]), ignore_errors=True)
+
+    def one_pass(todo, redo):
+        bad = []
+        for d in todo:
+            try:
+                x = Dataset(d, a, log, pool, quota)
+                if redo:
+                    x.reset()
+                x.sample(a.sample, a.out) if a.sample else x.run()
+            except Exception as e:
+                bad.append(d["uid"])
+                log(f"[{d['uid']}] 跳过：{type(e).__name__}: {str(e)[:300]}")
+                shutil.rmtree(os.path.join(a.work, d["uid"]), ignore_errors=True)
+        return bad
+
+    bad = one_pass(dss, a.redo and only)
+    if bad and not a.sample:                                              # 网络之类的临时问题：最后再试一遍
+        log(f"重试 {bad}")
+        bad = one_pass([d for d in dss if d["uid"] in bad], False)
     pool.close()
     log(f"结束：{len(dss) - len(bad)} 个数据集正常，{len(bad)} 个有问题 {bad}")
 

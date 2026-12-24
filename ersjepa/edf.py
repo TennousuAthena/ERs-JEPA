@@ -72,6 +72,23 @@ class EDF:
         at_end = np.isin(x[:, -1], (-32768, 32767, -8388608, 8388607)).all()
         return run if run >= 3 and (len(chans) >= 2 or at_end) else 0
 
+    def runs(self):
+        """连续段 [(起始数据记录, 结束数据记录, 起始秒)]。标着 EDF+D 的文件多数并没有真的断开，按每个数据记录自带的时间判断。"""
+        whole = [(0, self.n_rec, 0.0)]
+        if not self.discontinuous or not self.is_annot.any() or self.n_rec < 2:
+            return whole
+        i = int(np.flatnonzero(self.is_annot)[0])
+        on = np.full(self.n_rec, np.nan)
+        for r in range(self.n_rec):
+            head = np.asarray(self._mm[r, self.start[i]:self.start[i] + self.nsamp[i]]).tobytes().split(b"\x14", 1)[0]
+            try:
+                on[r] = float(head.split(b"\x15")[0])
+            except ValueError:
+                pass
+        gap = np.abs(np.diff(on) - self.rec_dur)
+        cut = [0, *(np.flatnonzero(gap > max(2 * self.rec_dur / max(self.nsamp.max(), 1), 0.002)) + 1).tolist(), self.n_rec]
+        return [(a, b, float(on[a] - on[0]) if a else 0.0) for a, b in zip(cut[:-1], cut[1:])]
+
     def digital(self, i, a=0, b=None):
         n = int(self.nsamp[i])
         b = self.length(i) if b is None else min(b, self.length(i))

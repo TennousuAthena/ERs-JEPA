@@ -83,7 +83,7 @@ def process(task):
                 foff = fh.tell()
                 fh.write(p["flags"].tobytes())
                 f = p["flags"]
-                rows.append(dict(base, signal=g.signal, profile_hash=profile_hash(prof), fs=p["fs"], fs_native=p["fs_native"], n_ch=C, n_samples=T,
+                rows.append(dict(base, start_s=float(g.start), signal=g.signal, profile_hash=profile_hash(prof), fs=p["fs"], fs_native=p["fs_native"], n_ch=C, n_samples=T,
                                  duration_s=dur, n_win=f.shape[1], win_s=float(prof["qc"]["win"]), ch_names=list(g.names), units=list(g.units),
                                  unit_ok=all(u == g.units[0] for u in g.units) and unit_ok(g.units[0], float(np.median(p["scale"][~p["flat"]])) if (~p["flat"]).any() else 0.0),
                                  center=p["center"].tolist(), scale=p["scale"].tolist(), flat=p["flat"].tolist(),
@@ -101,7 +101,8 @@ def process(task):
         record = dict(base, subject=subject, session=ent.get("ses", ""), task=ent.get("task", ""), run=ent.get("run", ""), split=split_of(family), family=family,
                       hours=hours, n_groups=len(rows), source_file=rec, coord=r.info.get("coord", ""), prefilter=str(r.info.get("prefilter", "")),
                       truncated=bool(r.info.get("truncated", False)), discontinuous=bool(r.info.get("discontinuous", False)), joined=bool(r.info.get("joined", False)), trimmed=int(r.info.get("trimmed", 0)),
-                      meg_note=r.info.get("meg", ""), skipped=str(skipped) if skipped else "", code_version=__version__)
+                      meg_note=r.info.get("meg", ""), skipped=str(skipped[:20]) if skipped else "", n_skipped=len(skipped), skipped_s=float(sum(s["seconds"] for s in skipped)),
+                      n_unused=len(r.unused), unused="; ".join(r.unused)[:4000], code_version=__version__)
         events = [dict(base, onset_s=float(o), duration_s=float(d), label=str(l)[:200]) for o, d, l in r.events]
         why = "" if rows else ("too_short" if skipped else "no_signal")
         return dict(base, tmp=task["tmp"], groups=rows, meta=record, events=events, previews=previews, empty=why, seconds=time.time() - t0)

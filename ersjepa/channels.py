@@ -69,6 +69,16 @@ def norm(name):
     return re.sub(r"([-_ ]?(ref|le|avg))$|[\s.]", "", s)
 
 
+_CONTACT = re.compile(r"^[a-z]{1,6}'?\d{1,3}$")
+
+
+def is_contact(name):
+    """颅内电极的触点名：单个（LA12、B'3）或双极（LA1-LA2）。直流口、心电、呼吸等名字不算。"""
+    n = norm(name)
+    p = n.split("-")
+    return len(p) <= 2 and all(_CONTACT.match(x) for x in p) and not _LEAD.match(n) and not any(rx.search(n) for _, rx in _RULES)
+
+
 def from_bids(bids_type):
     return BIDS_TYPE.get((bids_type or "").strip().upper())
 

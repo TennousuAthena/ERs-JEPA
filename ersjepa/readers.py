@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from . import bids
-from .channels import MNE_TYPE, correct, from_bids, from_name, norm, unit_factor
+from .channels import MNE_TYPE, correct, from_bids, from_name, is_contact, norm, unit_factor
 from .edf import EDF
 
 
@@ -23,7 +23,8 @@ class Group:
     units: list
     get: object
     pos: list = None                 # 每个通道的位置（没有则 None）
-    status: list = None              # BIDS 里标的 good / bad
+    status: list = None              # BIDS 里标的 good / bad；unlisted = 通道表里没有
+    start: float = 0.0               # 在原文件里的起始秒（文件中途断开时，后面的段不为 0）
 
 
 @dataclass
@@ -31,6 +32,7 @@ class Record:
     groups: list
     events: list = field(default_factory=list)      # (起始秒, 时长秒, 标签)
     info: dict = field(default_factory=dict)
+    unused: list = field(default_factory=list)      # 没有处理的通道："名字|类型|采样率"，用来检查有没有漏认
 
 
 class Rules:
@@ -59,38 +61,82 @@ class Rules:
         return sig if fs is None or fs >= self.signals[sig]["min_fs"] * 0.999 else None
 
 
-def _bids_types(rows, labels):
-    """channels.tsv 与文件通道对应：先按原名，再按去掉前后缀的名字；都对不上而数目一致时按顺序。"""
+def _bids_types(rows, labels, ieeg=False):
+    """channels.tsv 与文件通道对应：先按原名，再按去掉前后缀的名字，再把双极命名（A1-A2）拆成两个触点；都对不上而数目一致时按顺序。
+    颅内记录里仍对不上、但名字像触点的，当作颅内通道并标 unlisted。"""
     by = {r.get("name", ""): r for r in rows}
     alt = {norm(k): r for k, r in by.items()}
-    out = [by.get(l) or alt.get(norm(l)) or {} for l in labels]
+
+    def find(label):
+        m = by.get(label) or alt.get(norm(label))
+        if m:
+            return m
+        a, _, b = norm(label).partition("-")
+        p, q = alt.get(a), alt.get(b)
+        if p and q and p.get("type", "").upper() == q.get("type", "").upper():
+            status = "bad" if "bad" in (p.get("status", "").lower(), q.get("status", "").lower()) else p.get("status", "")
+            return dict(p, name=re.sub(r"^(POL|EEG|SEEG|ECOG|IEEG)\s+", "", label.strip(), flags=re.I), status=status, pair=(p["name"], q["name"]))
+        return {}
+
+    out = [find(l) for l in labels]
     if rows and sum(bool(m) for m in out) < 0.5 * len(labels) and len(rows) == len(labels):
-        return list(rows)
+        out = list(rows)
+    if ieeg:
+        out = [dict(m, type="SEEG", status=m.get("status") or "unlisted") if not _type(m) and is_contact(l) else m for m, l in zip(out, labels)]
     return out
 
 
-def read_edf(path, rules, rows=(), pos=None):
+def _type(m):
+    """BIDS 类型；没写或写 n/a 时返回 None，改按名字判断。"""
+    t = (m.get("type") or "").strip()
+    return None if t.upper() in ("", "N/A", "NA", "NONE") else t
+
+
+def _positions(pos, names, meta):
+    """通道位置；双极通道取两个触点的中点。"""
+    if not pos:
+        return None
+    out = []
+    for n, m in zip(names, meta):
+        p, q = (pos.get(k) for k in m["pair"]) if m.get("pair") else (pos.get(n), None)
+        out.append([(a + b) / 2 for a, b in zip(p, q)] if p and q else None if m.get("pair") else p)
+    return out
+
+
+def _note(name, m, fs):
+    return f"{name.strip()}|{(m.get('type') or '').strip()}|{fs:g}"
+
+
+def read_edf(path, rules, rows=(), pos=None, ieeg=False):
     f = EDF(path)
     keep = [i for i in range(len(f.labels)) if not f.is_annot[i] and f.nsamp[i] > 0]
-    meta = _bids_types(rows, [f.labels[i] for i in keep]) if rows else [{} for _ in keep]
-    by = {}
+    meta = _bids_types(rows, [f.labels[i] for i in keep], ieeg)
+    by, unused = {}, []
     for i, m in zip(keep, meta):
         fs = f.fs(i)
-        sig = rules(f.labels[i], m.get("type") if rows else None, fs=fs)
+        sig = rules(f.labels[i], _type(m), fs=fs)
         if sig:
             by.setdefault((sig, fs), []).append((i, m))
+        else:
+            unused.append(_note(f.labels[i], m, fs))
+    runs = f.runs()
     groups, pads = [], {}
     for (sig, fs), items in sorted(by.items()):
         target = rules.signals[sig]["unit"]
         ch = [i for i, _ in items]
         fac = [unit_factor(f.units[i] or m.get("units"), target) for i, m in items]
-        get = lambda idx, a=0, b=None, ch=ch, fac=fac: np.stack([f.physical(ch[k], a, b) * fac[k][0] for k in idx])
         names = [m.get("name") or f.labels[i] for i, m in items]
         pad = pads.setdefault(fs, f.tail_padding([i for i in keep if f.fs(i) == fs]))
-        groups.append(Group(sig, fs, f.length(ch[0]) - pad, names, [u for _, u in fac], get,
-                            [(pos or {}).get(n) for n in names] if pos else None, [m.get("status", "") for _, m in items]))
-    info = dict(truncated=bool(f.truncated), discontinuous=bool(f.discontinuous), prefilter="", trimmed=max(pads.values(), default=0))
-    return Record(groups, f.annotations() if f.is_annot.any() and not rows else [], info)
+        k = int(f.nsamp[ch[0]])
+        for r0, r1, t0 in runs:                                           # 文件中途断开的，每个连续段单独处理，不跨断点滤波
+            n = (r1 - r0) * k - (pad if r1 == f.n_rec else 0)
+
+            def get(idx, a=0, b=None, ch=ch, fac=fac, s=r0 * k, n=n):
+                return np.stack([f.physical(ch[j], s + a, s + (n if b is None else min(b, n))) * fac[j][0] for j in idx])
+
+            groups.append(Group(sig, fs, n, names, [u for _, u in fac], get, _positions(pos, names, [m for _, m in items]), [m.get("status", "") for _, m in items], t0))
+    info = dict(truncated=bool(f.truncated), discontinuous=len(runs) > 1, prefilter="", trimmed=max(pads.values(), default=0))
+    return Record(groups, f.annotations() if f.is_annot.any() and not rows else [], info, unused)
 
 
 def _mne_raw(path):
@@ -137,7 +183,7 @@ def _meg_prepare(raw):
     return raw, note
 
 
-def read_mne(path, rules, rows=(), pos=None):
+def read_mne(path, rules, rows=(), pos=None, ieeg=False):
     raw = _mne_raw(path)
     types = raw.get_channel_types()
     note = ""
@@ -145,16 +191,17 @@ def read_mne(path, rules, rows=(), pos=None):
         raw, note = _meg_prepare(raw)
         types = raw.get_channel_types()
     fs, T = float(raw.info["sfreq"]), int(raw.n_times)
-    meta = _bids_types(rows, raw.ch_names) if rows else [{} for _ in raw.ch_names]
-    by = {}
+    meta = _bids_types(rows, raw.ch_names, ieeg)
+    by, unused = {}, []
     for i, (n, t, m) in enumerate(zip(raw.ch_names, types, meta)):
         if t == "stim":
             continue
-        meg = t in ("mag", "grad", "ref_meg")
-        bt = None if meg or not from_bids(m.get("type")) and (m.get("type") or "").upper() in ("", "N/A") else m.get("type")
+        bt = None if t in ("mag", "grad", "ref_meg") else _type(m)
         sig = rules(n, bt, None if bt else t, fs)
         if sig:
             by.setdefault(sig, []).append((i, m))
+        else:
+            unused.append(_note(n, m if bt else dict(type=t), fs))
     si = {"uV": 1e6, "fT": 1e15, "fT/cm": 1e13, "uS": 1e6}
     groups = []
     for sig, items in sorted(by.items()):
@@ -166,7 +213,7 @@ def read_mne(path, rules, rows=(), pos=None):
         if sig.startswith("meg"):
             p = [np.round(raw.info["chs"][i]["loc"][:12], 5).tolist() for i in ch]
         else:
-            p = [(pos or {}).get(n) for n in names] if pos else None
+            p = _positions(pos, names, [m for _, m in items])
         bads = set(raw.info["bads"])
         groups.append(Group(sig, fs, T, names, [target] * len(ch), get, p, ["bad" if n in bads else m.get("status", "") for n, (_, m) in zip(names, items)]))
     info = dict(prefilter=f"{raw.info['highpass']:g}-{raw.info['lowpass']:g}", meg=note)
@@ -176,7 +223,7 @@ def read_mne(path, rules, rows=(), pos=None):
         info["joined"] = True
     elif not rows:
         ev = [(float(o - raw.first_time), float(d), str(s)) for o, d, s in zip(raw.annotations.onset, raw.annotations.duration, raw.annotations.description)]
-    return Record(groups, ev, info)
+    return Record(groups, ev, info, unused)
 
 
 def read_wfdb(base, rules):
@@ -189,12 +236,14 @@ def read_wfdb(base, rules):
     names = [n or f"ch{i}" for i, n in enumerate(names)] or [f"ch{i}" for i in range(h.n_sig or 0)]
     units = list(h.units or [""] * len(names))
     spf = list(getattr(h, "samps_per_frame", None) or [1] * len(names))
-    by = {}
+    by, unused = {}, []
     for i, n in enumerate(names):
         fs = float(h.fs) * spf[i]
         sig = rules(n, fs=fs)
         if sig:
             by.setdefault((sig, fs, spf[i]), []).append(i)
+        else:
+            unused.append(_note(n, {}, fs))
     groups = []
     for (sig, fs, k), ch in sorted(by.items()):
         target = rules.signals[sig]["unit"]
@@ -217,7 +266,7 @@ def read_wfdb(base, rules):
                 ev += [(float(s) / float(h.fs), 0.0, (x or y).strip("\x00 ")) for s, y, x in zip(a.sample, a.symbol, a.aux_note)]
             except Exception:                                            # 标注格式各异，读不了不影响波形
                 pass
-    return Record(groups, ev, dict(comments=" | ".join(h.comments or [])[:500]))
+    return Record(groups, ev, dict(comments=" | ".join(h.comments or [])[:500]), unused)
 
 
 def read_record(root, rec, rules, layout):
@@ -231,8 +280,8 @@ def read_record(root, rec, rules, layout):
         if layout == "bids":
             rows, ev = bids.channels(root, rec), bids.events(root, rec)
             pos, cs = bids.electrodes(root, rec)
-        ext = os.path.splitext(path.rstrip("/"))[1].lower()
-        r = read_edf(path, rules, rows, pos) if ext in (".edf", ".bdf", ".rec") else read_mne(path, rules, rows, pos)
+        stem, ext = os.path.splitext(path.rstrip("/"))
+        r = (read_edf if ext.lower() in (".edf", ".bdf", ".rec") else read_mne)(path, rules, rows, pos, stem.endswith("_ieeg"))
         r.events = ev or r.events
         r.info["coord"] = cs
         return r

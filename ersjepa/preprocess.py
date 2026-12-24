@@ -30,8 +30,11 @@ def highpass_seconds(prof):
 
 
 def min_seconds(prof):
-    """能处理的最短记录：高通滤波器长度；没有高通的取 0.05 秒。"""
-    return max(highpass_seconds(prof), 0.05)
+    """能处理的最短记录：参数表写了 min_s 的用它，否则取高通滤波器长度（没有高通的取 0.05 秒）。
+
+    脑电类的高通是 0.1 Hz、滤波器长 33 秒，但实测 5–60 秒的片段单独处理，0.3 Hz 以上的误差都不到 2%，
+    只有更慢的漂移不同，且与 33 秒这个长度无关，所以只要求够一个训练窗。"""
+    return prof.get("min_s") or max(highpass_seconds(prof), 0.05)
 
 
 def resample(x, fs, fs_out):
