@@ -96,6 +96,40 @@ def pack(files, root, folder, prefix, max_bytes=2 * 10 ** 9, threads=4):
     return [r[0] for r in res], [x for r in res for x in r[1]]
 
 
+def unpack(folder, batch, root, threads=4):
+    """从网盘上已有的 tar 取回一批原始文件，省去重新下载。该批没存过或不完整时返回 False。"""
+    import pandas as pd
+    idx = os.path.join(folder, f"{batch}.files.parquet")
+    if not os.path.exists(idx):
+        return False
+    df = pd.read_parquet(idx)
+    if not all(os.path.exists(os.path.join(folder, t)) for t in df["tar"].unique()):
+        return False
+
+    def one(name):
+        with open(os.path.join(folder, name), "rb") as f:
+            for r in df[df["tar"] == name].sort_values("offset").itertuples():
+                p = os.path.join(root, r.path)
+                os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
+                f.seek(r.offset)
+                with open(p, "wb") as out:
+                    shutil.copyfileobj(_Limited(f, r.size), out, 2 ** 22)
+
+    with ThreadPoolExecutor(threads) as ex:
+        list(ex.map(one, df["tar"].unique()))
+    return True
+
+
+class _Limited:
+    def __init__(self, f, n):
+        self.f, self.n = f, n
+
+    def read(self, k=-1):
+        b = self.f.read(self.n if k < 0 else min(k, self.n))
+        self.n -= len(b)
+        return b
+
+
 def copy(paths, folder, threads=4):
     os.makedirs(folder, exist_ok=True)
     out = [os.path.join(folder, os.path.basename(p)) for p in paths]

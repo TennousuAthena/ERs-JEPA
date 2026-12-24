@@ -177,9 +177,10 @@ class Dataset:
                     warned = time.time()
                 time.sleep(10)
             t = time.time()
-            n, errs = fetch.download(files, self.src, self.a.threads, self.log)
+            have = drive.unpack(self.raw_dir, b["name"], self.src)            # 原始文件已在网盘上：直接取回，不重新下载
+            n, errs = (sum(max(f["size"], 0) for f in files), []) if have else fetch.download(files, self.src, self.a.threads, self.log)
             dt = max(time.time() - t, 1e-3)
-            self._put(q, dict(b=b, files=files, bytes=n, errs=errs, dl_s=dt))
+            self._put(q, dict(b=b, files=files, bytes=n, errs=errs, dl_s=dt, have_raw=have))
             if self.stop.is_set():
                 return
         self._put(q, None)
@@ -192,9 +193,11 @@ class Dataset:
             t = time.time()
             bad = {e["path"] for e in j["errs"]}
             good = [f for f in j["files"] if f["path"] not in bad]
-            size = sum(f["size"] for f in good) + sum(os.path.getsize(p) for p in j["shards"])
+            save_raw = not (self.a.no_raw or j["have_raw"])
+            out_size = sum(os.path.getsize(p) for p in j["shards"])
+            size = out_size + (sum(f["size"] for f in good) if save_raw else 0)
             self.quota.wait(size, self.log)
-            paths, rows = drive.pack(good, self.src, self.raw_dir, j["b"]["name"]) if not self.a.no_raw else ([], [])
+            paths, rows = drive.pack(good, self.src, self.raw_dir, j["b"]["name"]) if save_raw else ([], [])
             if rows:
                 idx = os.path.join(self.raw_dir, f"{j['b']['name']}.files.parquet")
                 pd.DataFrame(rows).to_parquet(idx, index=False)
@@ -214,35 +217,46 @@ class Dataset:
                 os.remove(p)
             drive.wait_uploaded(paths, self.log)
             self.quota.add(size)
-            mark = dict(batch=j["b"]["name"], records=j["n"], failed=j["failed"], download_errors=j["errs"], raw_bytes=j["bytes"], out_bytes=size - sum(f["size"] for f in good),
+            mark = dict(batch=j["b"]["name"], records=j["n"], failed=j["failed"], empty=j["empty"], download_errors=j["errs"], raw_bytes=j["bytes"], out_bytes=out_size,
                         download_s=round(j["dl_s"], 1), process_s=round(j["pr_s"], 1), upload_s=round(time.time() - t, 1), code=__version__, at=time.strftime("%F %T"))
             with open(os.path.join(self.state, f"{j['b']['name']}.json"), "w", encoding="utf-8") as f:
                 json.dump(mark, f, ensure_ascii=False, default=str)
-            self.log(f"[{self.uid}] {j['b']['name']} 完成：{j['n']} 条，失败 {len(j['failed'])}；下载 {j['bytes'] / 1e9:.1f} GB / {j['dl_s']:.0f} s，处理 {j['pr_s']:.0f} s，"
+            self.log(f"[{self.uid}] {j['b']['name']} 完成：{j['n']} 条，失败 {len(j['failed'])}，空 {j['empty']}；下载 {j['bytes'] / 1e9:.1f} GB / {j['dl_s']:.0f} s，处理 {j['pr_s']:.0f} s，"
                      f"上传 {size / 1e9:.1f} GB / {time.time() - t:.0f} s；本地剩 {free_gb(self.a.work):.0f} GB，24 小时内已传 {self.quota.used() / 1e9:.0f} GB")
 
     def _process(self, name, units, folder):
         w = store.BatchWriter(folder, name)
-        failed, previews = [], []
+        failed, previews, empty = [], [], 0
         for t, r in self.pool.map(self.tasks(units), self.log):
             if "error" in r:
                 failed.append({k: r.get(k) for k in ("record", "error", "trace")})
                 continue
             w.add(r["tmp"], r["groups"], r["meta"], r["events"])
+            empty += bool(r["empty"])
             previews += [dict(q, record=r["record"], raw=q["raw"].tolist(), out=q["out"].tolist(), raw_psd=[v.tolist() for v in q["raw_psd"]], out_psd=[v.tolist() for v in q["out_psd"]])
                          for q in r["previews"]]
         for e in failed[:5]:
             self.log(f"[{self.uid}]   处理失败 {e['record']}：{e['error']}")
-        return w.close(), failed, previews
+        if empty > 0.5 * max(len(units), 1):
+            self.log(f"[{self.uid}]   注意：{empty}/{len(units)} 条没有可处理的信号（通道名认不出或记录太短）")
+        return w.close(), failed, previews, empty
 
     # ---------- 入口 ----------
+    def reset(self):
+        """丢掉处理结果和完成标记，保留计划和原始文件：下次运行会从网盘上的原始 tar 重新处理。"""
+        if os.path.isdir(self.state):
+            for f in os.listdir(self.state):
+                if f.startswith("b"):
+                    os.remove(os.path.join(self.state, f))
+        shutil.rmtree(self.proc_dir, ignore_errors=True)
+
     def run(self):
         pl = self.make_plan()
         done = self.done()
         todo = [b for b in pl["batches"] if b["name"] not in done][: self.a.max_batches or None]
         self.log(f"[{self.uid}] {self.ds.get('name', '')[:50]}：{pl['records']} 条记录，{pl['subjects']} 人，{pl['bytes'] / 1e9:.1f} GB，{len(pl['batches'])} 批，已完成 {len(done)}")
         if todo:
-            _, errs = fetch.download(pl["common"], self.src, self.a.threads, self.log)
+            errs = [] if drive.unpack(self.raw_dir, "common", self.src) else fetch.download(pl["common"], self.src, self.a.threads, self.log)[1]
             if not self.a.no_raw and not os.path.exists(os.path.join(self.state, "common.json")) and pl["common"]:
                 bad = {e["path"] for e in errs}
                 paths, rows = drive.pack([f for f in pl["common"] if f["path"] not in bad], self.src, self.raw_dir, "common")
@@ -259,8 +273,8 @@ class Dataset:
                 t = time.time()
                 bad = {e["path"] for e in j["errs"]}
                 units = [u for u in j["b"]["units"] if u["rec"] not in bad]
-                shards, failed, previews = self._process(j["b"]["name"], units, self.out)
-                self._put(q2, dict(j, shards=shards, failed=failed, previews=previews, n=len(units), pr_s=time.time() - t))
+                shards, failed, previews, empty = self._process(j["b"]["name"], units, self.out)
+                self._put(q2, dict(j, shards=shards, failed=failed, previews=previews, empty=empty, n=len(units), pr_s=time.time() - t))
             self._put(q2, None)
             down.join()
             up.join()
@@ -287,7 +301,7 @@ class Dataset:
         s = store.Store(self.proc_dir)
         r = report.write(os.path.join(self.a.root, "reports"), self.uid, self.ds.get("name", ""), s.groups, s.records, errors, previews,
                          dict(raw_gb=round(pl["bytes"] / 1e9, 2), skipped=pl["skipped"], finished=time.strftime("%F %T"), code=__version__))
-        self.log(f"[{self.uid}] 全部完成：{r['records']} 条，{r['subjects']} 人，{r.get('hours', 0)} 小时，失败 {r['failed']}")
+        self.log(f"[{self.uid}] 全部完成：{r['records']} 条，{r['subjects']} 人，{r.get('hours', 0)} 小时，失败 {r['failed']}，空 {r.get('empty', 0)}")
 
     def sample(self, n, folder):
         """抽 n 条（跨受试者、优先小文件）处理并出图，用来先看效果。"""
@@ -302,7 +316,7 @@ class Dataset:
         t = time.time()
         size, errs = fetch.download(files, self.src, self.a.threads, self.log)
         dl = time.time() - t
-        shards, failed, previews = self._process("b0001", mid, os.path.join(folder, self.uid))
+        shards, failed, previews, _ = self._process("b0001", mid, os.path.join(folder, self.uid))
         s = store.Store(os.path.join(folder, self.uid))
         r = report.write(os.path.join(folder, "reports"), self.uid, self.ds.get("name", ""), s.groups, s.records, failed, previews,
                          dict(total_gb=round(pl["bytes"] / 1e9, 2), total_records=pl["records"], total_subjects=pl["subjects"], skipped=pl["skipped"]))
@@ -329,6 +343,7 @@ def main(argv=None):
     p.add_argument("--reserve-gb", type=float, default=40)
     p.add_argument("--daily-gb", type=float, default=720)
     p.add_argument("--no-raw", action="store_true", help="不把原始文件存到网盘")
+    p.add_argument("--redo", action="store_true", help="重新处理 --only 指定的数据集（用网盘上已有的原始文件）")
     a = p.parse_args(argv)
     os.makedirs(a.work, exist_ok=True)
     log = Log(os.path.join(a.out if a.sample else a.root, "logs", time.strftime("run_%m%d_%H%M%S.log")))
@@ -344,6 +359,8 @@ def main(argv=None):
     for d in dss:
         try:
             x = Dataset(d, a, log, pool, quota)
+            if a.redo and only:
+                x.reset()
             x.sample(a.sample, a.out) if a.sample else x.run()
         except Exception as e:
             bad.append(d["uid"])

@@ -66,6 +66,27 @@ def test_tail_padding_is_trimmed(tmp_path):
     assert r.groups[0].n == 200 * 30 - 150 and r.info["trimmed"] == 150
 
 
+def test_ecg_lead_names():
+    assert {from_name(n) for n in ("I", "II", "III", "AVR", "aVL", "aVF", "V1", "V6", "MLII", "ECG II")} == {"ecg"}
+
+
+def test_pack_and_unpack(tmp_path):
+    import pandas as pd
+    from ersjepa import drive
+    src, tar, back = tmp_path / "src", tmp_path / "tar", tmp_path / "back"
+    rng = np.random.default_rng(6)
+    files = []
+    for k in range(5):
+        p = src / f"sub-{k}" / ("很长的名字" * 12 + f"_{k}.bin")
+        os.makedirs(p.parent)
+        p.write_bytes(rng.bytes(1000 * k + 7))
+        files.append(dict(path=str(p.relative_to(src)), size=1000 * k + 7, algo="", checksum=""))
+    paths, rows = drive.pack(files, str(src), str(tar), "b0001", max_bytes=5000)
+    pd.DataFrame(rows).to_parquet(tar / "b0001.files.parquet")
+    assert len(paths) > 1 and drive.unpack(str(tar), "b0001", str(back)) and not drive.unpack(str(tar), "b0002", str(back))
+    assert all((back / f["path"]).read_bytes() == (src / f["path"]).read_bytes() for f in files)
+
+
 def test_names_and_units():
     assert [from_name(n) for n in ("Fc5.", "ROC-LOC", "Chin1-Chin2", "EKG EKG", "SaO2", "PLETH", "TORACE", "-")] == ["eeg", "eog", "semg", "ecg", None, "ppg", "resp", None]
     assert unit_factor("mV", "uV") == (1e3, "uV") and unit_factor("µV", "uV") == (1.0, "uV") and unit_factor("", "uV") == (1.0, "unknown")

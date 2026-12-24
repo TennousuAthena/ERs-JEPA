@@ -11,6 +11,7 @@ MNE_TYPE = {"eeg": "eeg", "eog": "eog", "ecg": "ecg", "emg": "semg", "seeg": "ie
 
 _ELEC = re.compile(r"^(fpz|fp\d|afz|af\d|fz|f\d{1,2}|fcz|fc\d|ftz|ft\d{1,2}|cz|c\d|t\d{1,2}|cpz|cp\d|tpz|tp\d{1,2}|pz|p\d{1,2}|poz|po\d|oz|o\d|iz|i\d|nz)$")
 _REF = re.compile(r"^(m1|m2|a1|a2|m1m2|a1a2|ref|le|avg|ar|cs2|tp9|tp10)$")
+_LEAD = re.compile(r"^(ecg[\s_:-]*)?(i|ii|iii|avr|avl|avf|v[1-9]r?|ml(i|ii|iii)|mcl\d?|d1|d2|d3)$", re.I)       # 心电标准导联
 _RULES = [
     ("skip", re.compile(r"sp\s?o2|sa\s?o2|osat|pulse|^hr$|heart ?rate|temp|position|posizione|^pos$|snor|mic|event|marker|status|trigger|^stat$|light|cap(no)?|etco2|co2|vns|annotation|dc\d|bpm|beat|^tag$|^mk$|battery|acc|gyr|mag[xyz]?$")),
     ("eog", re.compile(r"eog|\b(loc|roc|e1|e2|reye|leye|r\.?eye|l\.?eye)\b|eye")),
@@ -39,6 +40,8 @@ def from_name(name):
     n = name.strip().lower()
     if not n or n in ("-", "."):
         return None
+    if _LEAD.match(n):
+        return "ecg"
     if is_scalp_name(name):
         return "eeg"
     for prof, rx in _RULES:
