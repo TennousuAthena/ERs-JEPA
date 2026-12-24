@@ -18,8 +18,6 @@ _SIG = None
 
 def _init():
     global _SIG
-    for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
-        os.environ[k] = "1"
     import mne
     mne.set_log_level("ERROR")
     _SIG = load_signals()

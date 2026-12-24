@@ -48,6 +48,8 @@ class Pool:
         self.n, self.ex = n, None
 
     def _open(self, n):
+        for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "NUMEXPR_NUM_THREADS"):
+            os.environ[k] = "1"                                           # 子进程启动时继承；一个核一个进程，不再各自开多线程
         self.ex = ProcessPoolExecutor(n, mp_context=mp.get_context("spawn"), initializer=worker._init, max_tasks_per_child=400)
 
     def _reset(self):

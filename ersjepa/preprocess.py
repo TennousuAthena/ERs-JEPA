@@ -99,7 +99,7 @@ def _chunk(x, fs, prof, plan):
         high = None
     if low is not None or high is not None:
         x = mne.filter.filter_data(x, fs, low, high, l_trans_bandwidth=prof.get("l_trans", "auto"), verbose="ERROR")
-    if abs(fs - prof["fs"]) > 1e-9:
+    if abs(fs / prof["fs"] - 1) * x.shape[1] > 0.25:                      # 采样率只差一丝（如 20.0001 Hz）、全程累计不到 1/4 个点的，不重采样
         x = resample(x, fs, float(prof["fs"]))
 
     active = (flags & qc.FLAT) == 0 if flags.shape[1] else None
