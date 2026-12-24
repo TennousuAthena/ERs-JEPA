@@ -246,11 +246,17 @@ class Dataset:
         """丢掉处理结果和完成标记，保留计划和原始文件：下次运行会从网盘上的原始 tar 重新处理。"""
         if os.path.isdir(self.state):
             for f in os.listdir(self.state):
-                if f.startswith("b"):
+                if f.startswith("b") or f == "finished.json":
                     os.remove(os.path.join(self.state, f))
         shutil.rmtree(self.proc_dir, ignore_errors=True)
 
+    def finished(self):
+        """已全部完成（质量报告也出了）的数据集，重启后直接跳过。"""
+        return os.path.exists(os.path.join(self.state, "finished.json"))
+
     def run(self):
+        if self.finished():
+            return True
         pl = self.make_plan()
         done = self.done()
         todo = [b for b in pl["batches"] if b["name"] not in done][: self.a.max_batches or None]
@@ -301,6 +307,8 @@ class Dataset:
         s = store.Store(self.proc_dir)
         r = report.write(os.path.join(self.a.root, "reports"), self.uid, self.ds.get("name", ""), s.groups, s.records, errors, previews,
                          dict(raw_gb=round(pl["bytes"] / 1e9, 2), skipped=pl["skipped"], finished=time.strftime("%F %T"), code=__version__))
+        with open(os.path.join(self.state, "finished.json"), "w") as f:
+            json.dump(dict(at=time.strftime("%F %T"), code=__version__), f)
         self.log(f"[{self.uid}] 全部完成：{r['records']} 条，{r['subjects']} 人，{r.get('hours', 0)} 小时，失败 {r['failed']}，空 {r.get('empty', 0)}")
 
     def sample(self, n, folder):
@@ -344,6 +352,7 @@ def main(argv=None):
     p.add_argument("--daily-gb", type=float, default=720)
     p.add_argument("--no-raw", action="store_true", help="不把原始文件存到网盘")
     p.add_argument("--redo", action="store_true", help="重新处理 --only 指定的数据集（用网盘上已有的原始文件）")
+    p.add_argument("--stop-file", default="/content/restart", help="出现这个文件时，做完手上的数据集就退出（退出码 75），便于换代码重启")
     a = p.parse_args(argv)
     os.makedirs(a.work, exist_ok=True)
     log = Log(os.path.join(a.out if a.sample else a.root, "logs", time.strftime("run_%m%d_%H%M%S.log")))
@@ -359,6 +368,11 @@ def main(argv=None):
     def one_pass(todo, redo):
         bad = []
         for d in todo:
+            if not a.sample and os.path.exists(a.stop_file):
+                os.remove(a.stop_file)
+                pool.close()
+                log("收到重启要求，退出")
+                raise SystemExit(75)
             try:
                 x = Dataset(d, a, log, pool, quota)
                 if redo:

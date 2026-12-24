@@ -108,6 +108,12 @@ def test_bipolar_contacts_match_the_table(tmp_path):
     assert is_contact("LA'12") and is_contact("RTMP1-RTMP2") and not any(map(is_contact, ("DC03", "EKG1", "V1", "Resp1", "Fz")))
 
 
+def test_misc_channels_with_clear_names():
+    r = Rules(SIG)
+    assert [r(n, "MISC", fs=1000) for n in ("EKG1", "ECGL", "PLETH", "DC01", "EVENT")] == ["ecg", "ecg", "ppg", None, None]
+    assert r("EKG1", "EEG", fs=1000) == "ecg" and r("C3", "MISC", fs=1000) is None
+
+
 def test_unused_summary():
     import pandas as pd
     c = report.unused_channels(pd.DataFrame(dict(unused=["DC1|MISC|500; DC2|MISC|500", "", "SpO2||1"])))

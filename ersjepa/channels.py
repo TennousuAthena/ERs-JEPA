@@ -54,8 +54,13 @@ _STRONG = [("eog", re.compile(r"(^|[^a-z])(l|r|left|right|avg|h|v|bi|uni)*[\s_\-
            ("ecg", re.compile(r"(^|[^a-z])e[ck]g", re.I)), ("semg", re.compile(r"(^|[^a-z])emg|(^|[^a-z])chin\b", re.I))]
 
 
-def correct(name, sig):
-    """类型表写的是 EEG，名字却明明白白是眼电、心电或肌电：以名字为准。"""
+_MISC = _STRONG + [("ppg", re.compile(r"pleth|(^|[^a-z])ppg", re.I)), ("resp", re.compile(r"^resp", re.I))]
+
+
+def correct(name, sig, bids_type=None):
+    """类型表写的是 EEG，名字却明明白白是眼电、心电或肌电：以名字为准。类型写成 MISC / OTHER 的，名字足够明确时也认。"""
+    if sig is None and (bids_type or "").strip().upper() in ("MISC", "OTHER"):
+        return next((k for k, rx in _MISC if rx.search(name)), None)
     if sig != "eeg":
         return sig
     if re.match(r"(status|trig|trigger|sti\s?\d*|marker|event|annotation|bdf ann)", name.strip(), re.I):

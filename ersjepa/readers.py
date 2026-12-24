@@ -52,7 +52,7 @@ class Rules:
             if rx.search(name):
                 return self._ok(sig, fs)
         sig = from_bids(bids_type) if bids_type else (MNE_TYPE.get(mne_type) if mne_type else from_name(name))
-        sig = correct(name, sig)
+        sig = correct(name, sig, bids_type)
         return self._ok(self.signal_map.get(sig, sig), fs)
 
     def _ok(self, sig, fs):
