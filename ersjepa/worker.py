@@ -7,6 +7,7 @@ import traceback
 import numpy as np
 
 from . import __version__, qc
+from .channels import unit_ok
 from .config import load_signals, profile_hash
 from .preprocess import min_seconds, preprocess
 from .readers import Rules, read_record
@@ -86,6 +87,7 @@ def process(task):
                 f = p["flags"]
                 rows.append(dict(base, signal=g.signal, profile_hash=profile_hash(prof), fs=p["fs"], fs_native=p["fs_native"], n_ch=C, n_samples=T,
                                  duration_s=dur, n_win=f.shape[1], win_s=float(prof["qc"]["win"]), ch_names=list(g.names), units=list(g.units),
+                                 unit_ok=all(u == g.units[0] for u in g.units) and unit_ok(g.units[0], float(np.median(p["scale"][~p["flat"]])) if (~p["flat"]).any() else 0.0),
                                  center=p["center"].tolist(), scale=p["scale"].tolist(), flat=p["flat"].tolist(),
                                  ch_pos=[list(map(float, q)) if q else [] for q in g.pos] if g.pos else None,
                                  ch_status=list(g.status) if g.status and any(g.status) else None,
@@ -100,7 +102,7 @@ def process(task):
         family = f"{task['uid']}:{subject}"
         record = dict(base, subject=subject, session=ent.get("ses", ""), task=ent.get("task", ""), run=ent.get("run", ""), split=split_of(family), family=family,
                       hours=hours, n_groups=len(rows), source_file=rec, coord=r.info.get("coord", ""), prefilter=str(r.info.get("prefilter", "")),
-                      truncated=bool(r.info.get("truncated", False)), discontinuous=bool(r.info.get("discontinuous", False)), joined=bool(r.info.get("joined", False)),
+                      truncated=bool(r.info.get("truncated", False)), discontinuous=bool(r.info.get("discontinuous", False)), joined=bool(r.info.get("joined", False)), trimmed=int(r.info.get("trimmed", 0)),
                       meg_note=r.info.get("meg", ""), skipped=str(skipped) if skipped else "", code_version=__version__)
         events = [dict(base, onset_s=float(o), duration_s=float(d), label=str(l)[:200]) for o, d, l in r.events]
         why = "" if rows else ("too_short" if skipped else "no_signal")

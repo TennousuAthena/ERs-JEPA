@@ -71,7 +71,8 @@ def _scale(y, active):
                 v = y[c, :active.shape[1] * w].reshape(active.shape[1], w)[active[c]].ravel()
                 a, center[c], b = np.percentile(v, [25, 50, 75])
                 scale[c] = b - a
-    flat = ~(scale > 1e-12)
+    alive = scale[scale > 0]
+    flat = ~(scale > max(1e-6, 1e-5 * float(np.median(alive)) if alive.size else 0.0))      # 没接电极的通道只剩数值噪声
     scale[flat] = 1.0
     return center, scale, flat
 

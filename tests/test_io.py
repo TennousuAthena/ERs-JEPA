@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from ersjepa import plan, store
-from ersjepa.channels import from_name, unit_factor
+from ersjepa.channels import correct, from_name, unit_factor, unit_ok
 from ersjepa.config import load_signals
 from ersjepa.edf import EDF
 from ersjepa.preprocess import resample
@@ -56,9 +56,21 @@ def test_mixed_rates_stay_native_and_envelope_is_dropped(tmp_path):
     assert set(g) == {"eeg", "resp"} and g["eeg"].fs == 100 and g["resp"].fs == 10
 
 
+def test_tail_padding_is_trimmed(tmp_path):
+    rng = np.random.default_rng(4)
+    x = rng.integers(-3000, 3000, size=(2, 200 * 30))
+    x[:, -150:] = -32768                                                             # 最后不足一秒的部分用最小值补齐
+    p = str(tmp_path / "pad.edf")
+    write_edf(p, [(f"EMG{k}", "uV", -5000, 5000, 200, x[k]) for k in range(2)])
+    r = read_edf(p, Rules(SIG))
+    assert r.groups[0].n == 200 * 30 - 150 and r.info["trimmed"] == 150
+
+
 def test_names_and_units():
     assert [from_name(n) for n in ("Fc5.", "ROC-LOC", "Chin1-Chin2", "EKG EKG", "SaO2", "PLETH", "TORACE", "-")] == ["eeg", "eog", "semg", "ecg", None, "ppg", "resp", None]
     assert unit_factor("mV", "uV") == (1e3, "uV") and unit_factor("µV", "uV") == (1.0, "uV") and unit_factor("", "uV") == (1.0, "unknown")
+    assert [correct(n, "eeg") for n in ("leftVEOG", "HEO", "EKG", "Status", "F3")] == ["eog", "eog", "ecg", None, "eeg"]
+    assert unit_ok("uV", 12.0) and not unit_ok("uV", 3e8) and not unit_ok("unknown", 12.0)
 
 
 def test_worker_and_store_roundtrip(tmp_path):

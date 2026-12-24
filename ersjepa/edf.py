@@ -58,6 +58,20 @@ class EDF:
     def length(self, i):
         return int(self.n_rec * self.nsamp[i])
 
+    def tail_padding(self, chans):
+        """同一采样率的一组通道，文件末尾为凑满最后一个数据记录而补的采样数。
+
+        转格式的软件常用最小数字值或上一个值补齐，不裁掉的话滤波后会变成巨大的尖峰。
+        判据：最后两个数据记录里，所有通道同时停在各自最后一个值上，且有 ≥2 个通道或停在数字量程的端点。"""
+        if self.n_rec < 3 or not len(chans):
+            return 0
+        n = int(self.nsamp[chans[0]])
+        x = np.stack([self.digital(i, (self.n_rec - 2) * n) for i in chans])
+        same = (x == x[:, -1:]).all(0)[::-1]
+        run = int(np.argmin(same)) if not same.all() else 0
+        at_end = np.isin(x[:, -1], (-32768, 32767, -8388608, 8388607)).all()
+        return run if run >= 3 and (len(chans) >= 2 or at_end) else 0
+
     def digital(self, i, a=0, b=None):
         n = int(self.nsamp[i])
         b = self.length(i) if b is None else min(b, self.length(i))

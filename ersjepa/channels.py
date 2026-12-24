@@ -55,6 +55,8 @@ def correct(name, sig):
     """类型表写的是 EEG，名字却明明白白是眼电、心电或肌电：以名字为准。"""
     if sig != "eeg":
         return sig
+    if re.match(r"(status|trig|trigger|sti\s?\d*|marker|event|annotation|bdf ann)", name.strip(), re.I):
+        return None
     return next((k for k, rx in _STRONG if rx.search(name)), sig)
 
 
@@ -81,3 +83,14 @@ def unit_factor(unit, target):
     if table and u in table:
         return table[u], target
     return 1.0, (unit or "").strip() or "unknown"
+
+
+_PLAUSIBLE = {"uV": (0.05, 2e4), "fT": (1.0, 1e6), "fT/cm": (0.1, 1e5), "uS": (1e-3, 1e2), "mmHg": (0.5, 300)}
+
+
+def unit_ok(unit, spread):
+    """波动幅度（四分位距）在该单位下是否合理。来源把单位写错时，绝对幅度不能当特征用；缩放后的波形不受影响。"""
+    if unit not in _PLAUSIBLE:
+        return False
+    lo, hi = _PLAUSIBLE[unit]
+    return bool(lo <= spread <= hi)

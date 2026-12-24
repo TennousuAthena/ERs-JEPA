@@ -79,16 +79,17 @@ def read_edf(path, rules, rows=(), pos=None):
         sig = rules(f.labels[i], m.get("type") if rows else None, fs=fs)
         if sig:
             by.setdefault((sig, fs), []).append((i, m))
-    groups = []
+    groups, pads = [], {}
     for (sig, fs), items in sorted(by.items()):
         target = rules.signals[sig]["unit"]
         ch = [i for i, _ in items]
         fac = [unit_factor(f.units[i] or m.get("units"), target) for i, m in items]
         get = lambda idx, a=0, b=None, ch=ch, fac=fac: np.stack([f.physical(ch[k], a, b) * fac[k][0] for k in idx])
         names = [m.get("name") or f.labels[i] for i, m in items]
-        groups.append(Group(sig, fs, f.length(ch[0]), names, [u for _, u in fac], get,
+        pad = pads.setdefault(fs, f.tail_padding([i for i in keep if f.fs(i) == fs]))
+        groups.append(Group(sig, fs, f.length(ch[0]) - pad, names, [u for _, u in fac], get,
                             [(pos or {}).get(n) for n in names] if pos else None, [m.get("status", "") for _, m in items]))
-    info = dict(truncated=bool(f.truncated), discontinuous=bool(f.discontinuous), prefilter="")
+    info = dict(truncated=bool(f.truncated), discontinuous=bool(f.discontinuous), prefilter="", trimmed=max(pads.values(), default=0))
     return Record(groups, f.annotations() if f.is_annot.any() and not rows else [], info)
 
 

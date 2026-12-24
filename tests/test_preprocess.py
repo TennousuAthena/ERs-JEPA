@@ -93,3 +93,10 @@ def test_spikes_do_not_trigger_saturation_flag():
     x[0, 5000] = 2e5
     r = preprocess(x, 2000, SIG["semg"])
     assert ((r["flags"] & qc.CLIP) > 0).mean() < 0.05
+
+
+def test_unconnected_channels_are_flat():
+    x = np.random.default_rng(5).normal(size=(3, 250 * 60)) * 10
+    x[2] *= 1e-12
+    assert preprocess(x, 250, SIG["eeg"])["flat"].tolist() == [False, False, True]
+    assert preprocess(x[2:] , 250, SIG["eeg"])["flat"].tolist() == [True]

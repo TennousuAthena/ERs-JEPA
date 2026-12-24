@@ -20,8 +20,8 @@ def _session():
     return _local.s
 
 
-def _part(url, fd, a, b, tries=8):
-    """把 [a, b) 写进文件；断了从断点续。b 为 None 表示下到结尾，返回写入的字节数。"""
+def _part(url, fd, a, b, tries=8, shift=0):
+    """把 [a, b) 写进文件（文件内位置减去 shift）；断了从断点续。b 为 None 表示下到结尾，返回写入的字节数。"""
     pos, err = a, ""
     for k in range(tries):
         try:
@@ -34,7 +34,7 @@ def _part(url, fd, a, b, tries=8):
                 for chunk in r.iter_content(2 ** 20):
                     if b is not None:
                         chunk = chunk[:b - pos]
-                    os.pwrite(fd, chunk, pos)
+                    os.pwrite(fd, chunk, pos - shift)
                     pos += len(chunk)
                     if b is not None and pos >= b:
                         break
