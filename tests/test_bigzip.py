@@ -69,3 +69,9 @@ def test_same_as_one_by_one(tmp_path, monkeypatch):
     os.remove(root / "state" / "T" / "b0002.json")
     run.main(args)
     assert len(store.Store(str(root / "processed" / "T")).records) == 8
+    mark = root / "state" / "T" / "finished.json"
+    t = mark.stat().st_mtime_ns
+    run.main(args + ["--min-code", run.__version__])                       # 版本够新：不动
+    assert mark.stat().st_mtime_ns == t
+    run.main(args + ["--min-code", "99.0"])                                # 版本太旧：重新处理
+    assert mark.stat().st_mtime_ns != t and len(store.Store(str(root / "processed" / "T")).records) == 8

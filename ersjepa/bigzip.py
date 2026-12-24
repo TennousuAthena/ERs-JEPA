@@ -95,7 +95,7 @@ def process_many(task):
                     r, C = preprocess(X, fs, prof), len(idx)
                     for k, (it, *_) in enumerate(items):
                         s = slice(k * C, (k + 1) * C)
-                        p = dict({q: r[q][s] for q in ("data", "flags", "center", "scale", "flat")}, fs=r["fs"], fs_native=r["fs_native"], line_f0=r["line_f0"],
+                        p = dict({q: r[q][s] for q in ("data", "flags", "center", "scale", "flat", "line_rel")}, fs=r["fs"], fs_native=r["fs_native"], line_f0=r["line_f0"],
                                  n_nonfinite=int((~np.isfinite(X[s])).sum()), n_overflow=int((np.abs(r["data"][s]) >= 65000).sum()))
                         off = fh.tell()
                         fh.write(p["data"].tobytes())

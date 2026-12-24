@@ -76,6 +76,7 @@ def summary(groups, records, errors):
             s["signals"][sig] = dict(records=int(len(g)), channels_median=float(g["n_ch"].median()), hours=round(float(g["duration_s"].sum() / 3600), 2),
                                      channel_hours=round(float((g["duration_s"] * g["n_ch"]).sum() / 3600), 1), fs_native=sorted({round(float(v), 2) for v in g["fs_native"]})[:12],
                                      flat_channels_pct=round(100 * float(flat.mean()), 2), flagged_windows_pct=round(100 * float(flagged.mean()), 2),
+                                     **(dict(line_heavy_pct=round(100 * float((np.concatenate([np.asarray(v, float) for v in g["line_rel"].dropna()]) > 5).mean()), 2)) if "line_rel" in g and g["line_rel"].notna().any() else {}),
                                      peak_median=round(float(g["peak"].median()), 1), gb=round(float((g["n_ch"] * g["n_samples"]).sum() * 2 / 1e9), 3))
     return s
 

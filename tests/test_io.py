@@ -114,6 +114,31 @@ def test_misc_channels_with_clear_names():
     assert r("EKG1", "EEG", fs=1000) == "ecg" and r("C3", "MISC", fs=1000) is None
 
 
+def test_trigger_channel_and_text_marks_become_events(tmp_path):
+    import wfdb
+    fs, T = 48000, 48000 * 2
+    trig = np.zeros(T)
+    on = np.arange(1000, T - 3000, 2002)
+    for k in on:
+        trig[k:k + 200] = 5
+    x = np.stack([trig, np.random.default_rng(1).normal(0, 1e-2, T), np.ones(T) * 0.1], 1)
+    wfdb.wrsamp("h1", fs=fs, units=["NU", "mV", "V"], sig_name=["Trigger", "ABR", "OAE"], p_signal=x, fmt=["16"] * 3, write_dir=str(tmp_path))
+    (tmp_path / "h1.trig").write_text("0:00:01.010 48499 T 0 0 0\n0:00:01.013 48632 T 0 1 0\n")
+    r = read_record(str(tmp_path), "h1.hea", Rules(SIG, name_map=[["^trigger$", "trigger"], ["^abr$", "abr"], [".", None]]), "wfdb")
+    assert [g.signal for g in r.groups] == ["abr"] and r.unused == ["OAE||48000"]
+    t = [e[0] for e in r.events if e[2] == "Trigger"]
+    assert np.allclose(t, on / fs) and [e[2] for e in r.events if "|" in e[2]] == ["T|0", "T|1"]
+
+
+def test_mains_heavy_channels_stand_out():
+    from ersjepa.preprocess import preprocess
+    rng = np.random.default_rng(5)
+    x = rng.normal(0, 10, (2, 500 * 60))
+    x[1] += 300 * np.sin(2 * np.pi * 60 * np.arange(x.shape[1]) / 500)
+    r = preprocess(x, 500.0, SIG["eeg"])["line_rel"]
+    assert r[0] < 0.5 and r[1] > 10
+
+
 def test_unused_summary():
     import pandas as pd
     c = report.unused_channels(pd.DataFrame(dict(unused=["DC1|MISC|500; DC2|MISC|500", "", "SpO2||1"])))

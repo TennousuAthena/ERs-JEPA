@@ -39,7 +39,7 @@ class Rules:
     """一个数据集的通道归类规则：先看逐通道的例外，再看 BIDS 类型，最后按名字猜。
 
     signal_map  {归类结果: 改成的信号类型}，如针极肌电 {"semg": "needle_emg"}、脊髓诱发 {"eeg": "sep"}
-    name_map    [(正则, 信号类型或 None)]，优先级最高
+    name_map    [(正则, 信号类型或 None)]，优先级最高；写 "trigger" 的是触发通道，取上升沿的时刻写进事件表（目前只有 WFDB 支持）
     """
 
     def __init__(self, signals, signal_map=None, name_map=None):
@@ -56,6 +56,8 @@ class Rules:
         return self._ok(self.signal_map.get(sig, sig), fs)
 
     def _ok(self, sig, fs):
+        if sig == "trigger":
+            return sig
         if sig is None or sig not in self.signals:
             return None
         return sig if fs is None or fs >= self.signals[sig]["min_fs"] * 0.999 else None
@@ -115,7 +117,7 @@ def read_edf(path, rules, rows=(), pos=None, ieeg=False):
     for i, m in zip(keep, meta):
         fs = f.fs(i)
         sig = rules(f.labels[i], _type(m), fs=fs)
-        if sig:
+        if sig and sig != "trigger":
             by.setdefault((sig, fs), []).append((i, m))
         else:
             unused.append(_note(f.labels[i], m, fs))
@@ -198,7 +200,7 @@ def read_mne(path, rules, rows=(), pos=None, ieeg=False):
             continue
         bt = None if t in ("mag", "grad", "ref_meg") else _type(m)
         sig = rules(n, bt, None if bt else t, fs)
-        if sig:
+        if sig and sig != "trigger":
             by.setdefault(sig, []).append((i, m))
         else:
             unused.append(_note(n, m if bt else dict(type=t), fs))
@@ -207,7 +209,7 @@ def read_mne(path, rules, rows=(), pos=None, ieeg=False):
     for sig, items in sorted(by.items()):
         ch = np.array([i for i, _ in items])
         target = rules.signals[sig]["unit"]
-        k = si.get(target, 1.0) if types[ch[0]] not in ("misc", "bio") else 1.0
+        k = si.get(target, 1.0) if types[ch[0]] not in ("misc", "bio") or path.endswith(".set") else 1.0      # EEGLAB 的杂项通道 MNE 也换算成了伏
         get = lambda idx, a=0, b=None, ch=ch, k=k: raw.get_data(picks=ch[idx], start=a, stop=b, verbose="ERROR") * k
         names = [raw.ch_names[i] for i in ch]
         if sig.startswith("meg"):
@@ -226,6 +228,33 @@ def read_mne(path, rules, rows=(), pos=None, ieeg=False):
     return Record(groups, ev, info, unused)
 
 
+def rising_edges(x, fs):
+    """触发通道 → 每个脉冲开始的时刻（秒）。"""
+    x = np.nan_to_num(np.asarray(x, dtype=np.float64))
+    hi = x > (x.min() + x.max()) / 2
+    return (np.flatnonzero(hi[1:] & ~hi[:-1]) + 1) / fs if x.max() > x.min() else np.array([])
+
+
+def _wfdb_events(base, fs):
+    """标注文件：WFDB 二进制标注，或 rdann 导出的文本（时间 采样点 类型 子类型 通道 编号）。"""
+    import wfdb
+    ev = []
+    for ext in ("atr", "apn", "st", "evt", "trg"):
+        if os.path.exists(f"{base}.{ext}"):
+            try:
+                a = wfdb.rdann(base, ext)
+                chan = a.chan if ext == "trg" else [None] * len(a.sample)
+                ev += [(float(s) / fs, 0.0, (x or y).strip("\x00 ") + ("" if c is None else f"|{c}")) for s, y, x, c in zip(a.sample, a.symbol, a.aux_note, chan)]
+            except Exception:                                            # 标注格式各异，读不了不影响波形
+                pass
+    if os.path.exists(f"{base}.trig"):
+        with open(f"{base}.trig", encoding="latin-1") as f:
+            for q in map(str.split, f):
+                if len(q) >= 5 and q[1].isdigit():
+                    ev.append((int(q[1]) / fs, 0.0, f"{q[2]}|{q[4]}"))
+    return ev
+
+
 def read_wfdb(base, rules):
     import wfdb
     h = wfdb.rdheader(base)
@@ -236,11 +265,13 @@ def read_wfdb(base, rules):
     names = [n or f"ch{i}" for i, n in enumerate(names)] or [f"ch{i}" for i in range(h.n_sig or 0)]
     units = list(h.units or [""] * len(names))
     spf = list(getattr(h, "samps_per_frame", None) or [1] * len(names))
-    by, unused = {}, []
+    by, unused, trig = {}, [], []
     for i, n in enumerate(names):
         fs = float(h.fs) * spf[i]
         sig = rules(n, fs=fs)
-        if sig:
+        if sig == "trigger":
+            trig.append(i)
+        elif sig:
             by.setdefault((sig, fs, spf[i]), []).append(i)
         else:
             unused.append(_note(n, {}, fs))
@@ -258,14 +289,10 @@ def read_wfdb(base, rules):
             return x[:, a - fa * k:b - fa * k] * np.array([fac[j][0] for j in idx])[:, None]
 
         groups.append(Group(sig, fs, int(h.sig_len * k), [names[i] for i in ch], [u for _, u in fac], get))
-    ev = []
-    for ext in ("atr", "apn", "st", "evt"):
-        if os.path.exists(f"{base}.{ext}"):
-            try:
-                a = wfdb.rdann(base, ext)
-                ev += [(float(s) / float(h.fs), 0.0, (x or y).strip("\x00 ")) for s, y, x in zip(a.sample, a.symbol, a.aux_note)]
-            except Exception:                                            # 标注格式各异，读不了不影响波形
-                pass
+    ev = _wfdb_events(base, float(h.fs))
+    for i in trig:
+        x = wfdb.rdrecord(base, channels=[i]).p_signal[:, 0]
+        ev += [(float(t), 0.0, names[i]) for t in rising_edges(x, float(h.fs))]
     return Record(groups, ev, dict(comments=" | ".join(h.comments or [])[:500]), unused)
 
 

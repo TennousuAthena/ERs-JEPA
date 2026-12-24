@@ -80,6 +80,11 @@ def _scale(y, active):
     return center, scale, flat
 
 
+def _removed(before, after):
+    """去工频去掉的成分有多大（逐通道标准差）。"""
+    return np.array([np.std(a - b) for a, b in zip(before, after)])
+
+
 def _chunk(x, fs, prof, plan):
     x = np.array(x, dtype=np.float64, ndmin=2)
     q = prof["qc"]
@@ -89,13 +94,17 @@ def _chunk(x, fs, prof, plan):
         x[bad] = 0.0
     flags = qc.flag_native(x, fs, q["win"], bad if n_bad else None)
 
+    line = np.zeros(x.shape[0])
     if prof["line"] == "notch":
         freqs = mains_freqs(fs)
         if freqs:
-            x = mne.filter.notch_filter(x, fs, np.array(freqs), phase="zero", verbose="ERROR")
+            y = mne.filter.notch_filter(x, fs, np.array(freqs), phase="zero", verbose="ERROR")
+            line, x = _removed(x, y), y
     elif prof["line"] == "sinefit" and plan["f0"] is not None and plan["channels"].any():
-        n_h = max(int((min(prof["fs"], fs) / 2 * 0.98) // plan["f0"]), 1)
-        x[plan["channels"]] = linefit.remove_line_fast(x[plan["channels"]], fs, plan["f0"], n_harm=n_h)
+        n_h, k = max(int((min(prof["fs"], fs) / 2 * 0.98) // plan["f0"]), 1), plan["channels"]
+        y = linefit.remove_line_fast(x[k], fs, plan["f0"], n_harm=n_h)
+        line[k] = _removed(x[k], y)
+        x[k] = y
 
     low, high = prof["band"]
     if high is not None and high >= fs / 2:
@@ -111,12 +120,13 @@ def _chunk(x, fs, prof, plan):
     flags = qc.merge(flags, qc.flag_processed(z, prof["fs"], q["win"], q["amp"], q["jump"])) if flags.shape[1] else flags
     over = int((np.abs(z) > F16_MAX).sum())
     np.clip(z, -F16_MAX, F16_MAX, out=z)
-    return z.astype(np.float16), flags, center, scale, flat, n_bad, over
+    return z.astype(np.float16), flags, center, scale, flat, np.where(flat, 0.0, line / scale), n_bad, over
 
 
 def preprocess(x, fs, prof, n_channels=None, n_samples=None, max_samples=6e7):
     """x：(通道, 采样点) 的数组，或函数 get(idx, start, stop) → 数组（大文件按通道分块读，内存不随记录大小涨）。
-    返回 dict：data (C, T') float16、flags (C, 窗数) uint8、center、scale、flat、fs、fs_native、n_nonfinite、line_f0 等。"""
+    返回 dict：data (C, T') float16、flags (C, 窗数) uint8、center、scale、flat、fs、fs_native、n_nonfinite、line_f0，
+    以及 line_rel：去掉的工频是处理后信号四分位距的多少倍。接触不良的通道可达几十倍，去完仍有残留，训练时可据此剔除。"""
     if callable(x):
         get, C, T = x, n_channels, n_samples
     else:
@@ -130,9 +140,9 @@ def preprocess(x, fs, prof, n_channels=None, n_samples=None, max_samples=6e7):
         idx = np.arange(i, min(i + step, C))
         sub = dict(plan, channels=plan["channels"][idx])
         parts.append(_chunk(get(idx, 0, T), fs, prof, sub))
-    data, flags, center, scale, flat = (np.concatenate([p[k] for p in parts]) for k in range(5))
-    return dict(data=data, flags=flags, center=center, scale=scale, flat=flat, fs=float(prof["fs"]), fs_native=float(fs),
-                n_nonfinite=sum(p[5] for p in parts), n_overflow=sum(p[6] for p in parts), line_f0=plan["f0"], line_db=plan["db"],
+    data, flags, center, scale, flat, line_rel = (np.concatenate([p[k] for p in parts]) for k in range(6))
+    return dict(data=data, flags=flags, center=center, scale=scale, flat=flat, line_rel=line_rel, fs=float(prof["fs"]), fs_native=float(fs),
+                n_nonfinite=sum(p[6] for p in parts), n_overflow=sum(p[7] for p in parts), line_f0=plan["f0"], line_db=plan["db"],
                 pre_notched=plan["pre_notched"])
 
 

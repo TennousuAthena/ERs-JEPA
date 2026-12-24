@@ -15,6 +15,7 @@ import json
 import multiprocessing as mp
 import os
 import queue
+import re
 import shutil
 import sys
 import threading
@@ -250,6 +251,19 @@ class Dataset:
                     os.remove(os.path.join(self.state, f))
         shutil.rmtree(self.proc_dir, ignore_errors=True)
 
+    def older_than(self, version):
+        """是否有批次是用更旧的代码处理的。做完的只看 finished.json，没做完的逐批看。"""
+        ver = lambda s: tuple(int(k) for k in re.findall(r"\d+", s or "0"))
+        if not os.path.isdir(self.state):
+            return False
+        fs = os.listdir(self.state)
+        marks = ["finished.json"] if "finished.json" in fs else [f for f in fs if f.startswith("b") and f.endswith(".json")]
+        for m in marks:
+            with open(os.path.join(self.state, m), encoding="utf-8") as f:
+                if ver(json.load(f).get("code")) < ver(version):
+                    return True
+        return False
+
     def finished(self):
         """已全部完成（质量报告也出了）的数据集，重启后直接跳过。"""
         return os.path.exists(os.path.join(self.state, "finished.json"))
@@ -352,6 +366,7 @@ def main(argv=None):
     p.add_argument("--daily-gb", type=float, default=720)
     p.add_argument("--no-raw", action="store_true", help="不把原始文件存到网盘")
     p.add_argument("--redo", action="store_true", help="重新处理 --only 指定的数据集（用网盘上已有的原始文件）")
+    p.add_argument("--min-code", default="", help="低于这个版本的代码处理过的数据集，用网盘上的原始文件重新处理，如 0.5.0")
     p.add_argument("--stop-file", default="/content/restart", help="出现这个文件时，做完手上的数据集就退出（退出码 75），便于换代码重启")
     a = p.parse_args(argv)
     os.makedirs(a.work, exist_ok=True)
@@ -377,7 +392,7 @@ def main(argv=None):
                 raise SystemExit(75)
             try:
                 x = (ZipDataset if d["platform"] == "zip" else Dataset)(d, a, log, pool, quota)
-                if redo:
+                if redo or (a.min_code and not a.sample and x.older_than(a.min_code)):
                     x.reset()
                 x.sample(a.sample, a.out) if a.sample else x.run()
             except Exception as e:
