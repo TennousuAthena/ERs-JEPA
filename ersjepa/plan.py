@@ -6,11 +6,11 @@ from collections import defaultdict
 
 from . import bids
 
-DATA_EXT = {"wfdb": (".hea",), "edf": (".edf", ".bdf", ".rec")}
+DATA_EXT = {"wfdb": (".hea",), "edf": (".edf", ".bdf", ".rec"), "mne": (".vhdr", ".set", ".fif", ".edf", ".bdf", ".con", ".sqd")}      # mne：散放在文件夹里、不按 BIDS 命名的
 
 
 def load_datasets(path):
-    """数据集表（csv）：uid, platform, ref, layout, order, signal_map, name_map, include, exclude, record_re, subject_re, note。"""
+    """数据集表（csv）：uid, platform, ref, layout, loader, order, signal_map, name_map, include, exclude, record_re, subject_re, note。"""
     import pandas as pd
     df = pd.read_csv(path, dtype=str, keep_default_na=False)
     out = []
@@ -72,13 +72,13 @@ def units(files, ds):
                 u["files"] = u["files"] + by_sub.pop(u["subject"], [])
         common += [f for v in by_sub.values() for f in v if f["size"] < 2 ** 20]
         return common, out
-    ext = DATA_EXT[layout]
+    ext = DATA_EXT.get(layout)                                            # custom：由 record_re 决定哪些文件里有波形
     stems = {}
     paths = {f["path"] for f in files}
     for f in files:
         p = f["path"]
         stem, e = os.path.splitext(p)
-        if e.lower() in ext:
+        if ext is None or e.lower() in ext:
             if layout == "wfdb" and not any(stem + x in paths for x in (".dat", ".mat", ".d", ".DAT")):
                 continue                                                  # 多段记录的总头文件等，没有自己的波形
             stems[stem] = p

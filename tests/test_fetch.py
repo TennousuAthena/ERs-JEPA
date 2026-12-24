@@ -5,6 +5,7 @@ import os
 import re
 import threading
 import time
+import urllib.parse
 from types import SimpleNamespace
 
 import numpy as np
@@ -20,8 +21,9 @@ def server(monkeypatch):
     """支持分段请求的本地文件服务器：data[路径] = 内容，hits 记录被请求过的路径。"""
     class H(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
-            self.server.hits.append(self.path)
-            b = self.server.data[self.path]
+            path = urllib.parse.unquote(self.path)
+            self.server.hits.append(path)
+            b = self.server.data[path]
             m = re.match(r"bytes=(\d+)-(\d*)", self.headers.get("Range") or "")
             body = b[int(m[1]):int(m[2]) + 1 if m[2] else None] if m else b
             self.send_response(206 if m else 200)

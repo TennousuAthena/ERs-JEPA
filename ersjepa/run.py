@@ -9,6 +9,7 @@
   processed/<编号>/  分片和索引（见 store.py）
   state/<编号>/      批次计划和完成标记，断了从没完成的批次接着跑
   reports/           每个数据集的质量数字和前后对比图
+  loaders/           不规则来源的读取脚本（见 loader.py）
 """
 import argparse
 import json
@@ -26,7 +27,7 @@ from concurrent.futures.process import BrokenProcessPool
 
 import pandas as pd
 
-from . import __version__, drive, fetch, plan, report, sources, store, worker
+from . import __version__, drive, fetch, loader, plan, report, sources, store, worker
 
 
 class Log:
@@ -93,6 +94,9 @@ class Pool:
             self.ex.shutdown(wait=False, cancel_futures=True)
 
 
+THREADS = dict(zenodo=8, figshare=8, osf=4, github=8)                     # 这些网站连接开多了会限速或拒绝
+
+
 def folder_bytes(path):
     n = 0
     for d, _, fs in os.walk(path):
@@ -122,6 +126,12 @@ class Dataset:
         self.stop = threading.Event()
         self.error = None
         self.step = "还没开始处理"
+        self.threads = min(a.threads, THREADS.get(ds.get("platform"), 10 ** 6)) if hasattr(a, "threads") else 8
+        self.loader = None
+        if ds.get("layout") == "custom":                                  # 复制到本地再用，子进程不用反复读网盘
+            self.loader = os.path.join(a.work, "loaders", ds["loader"])
+            os.makedirs(os.path.dirname(self.loader), exist_ok=True)
+            shutil.copyfile(os.path.join(a.root, "loaders", ds["loader"]), self.loader)
 
     # ---------- 计划 ----------
     def make_plan(self):
@@ -147,11 +157,25 @@ class Dataset:
     def done(self):
         return {f[:-5] for f in os.listdir(self.state) if f.startswith("b") and f.endswith(".json")} if os.path.isdir(self.state) else set()
 
-    def tasks(self, units):
+    def tasks(self, units, per_file=0):
+        """每条记录一个任务，返回 (任务, 出错的文件)。不规则来源的一个原始文件里可能有很多条，由读取脚本列出来；per_file 限制每个文件取几条（抽样用）。"""
         os.makedirs(self.tmp, exist_ok=True)
-        step = max(1, len(units) // 4)
-        return [dict(root=self.src, rec=u["rec"], layout=self.ds["layout"], uid=self.uid, tmp=os.path.join(self.tmp, f"{k:06d}.part"), rules=self.ds["rules"],
-                     subject_re=self.ds.get("subject_re"), preview=bool(self.a.sample) or k % step == 0) for k, u in enumerate(units)]
+        todo, failed = [], []
+        for u in units:
+            if not self.loader:
+                todo.append((u["rec"], None))
+                continue
+            path = os.path.join(self.src, u["rec"])
+            try:
+                its = loader.load(self.loader).items(path, path + ".d")
+                if per_file and len(its) > per_file:
+                    its = [its[int((k + 0.5) * len(its) / per_file)] for k in range(per_file)]
+                todo += [(u["rec"], it) for it in its]
+            except Exception as e:
+                failed.append(dict(record=u["rec"], error=f"{type(e).__name__}: {str(e)[:300]}", trace=traceback.format_exc()[-1500:]))
+        step = max(1, len(todo) // 4)
+        return [dict(root=self.src, rec=rec, item=it, loader=self.loader, layout=self.ds["layout"], uid=self.uid, tmp=os.path.join(self.tmp, f"{k:06d}.part"), rules=self.ds["rules"],
+                     subject_re=self.ds.get("subject_re"), preview=bool(self.a.sample) or k % step == 0) for k, (rec, it) in enumerate(todo)], failed
 
     # ---------- 三条线 ----------
     def _guard(self, fn, *q):
@@ -192,7 +216,7 @@ class Dataset:
                 time.sleep(10)
             t = time.time()
             have = drive.unpack(self.raw_dir, b["name"], self.src)            # 原始文件已在网盘上：直接取回，不重新下载
-            n, errs = (sum(max(f["size"], 0) for f in files), []) if have else fetch.download(files, self.src, self.a.threads, self.log)
+            n, errs = (sum(max(f["size"], 0) for f in files), []) if have else fetch.download(files, self.src, self.threads, self.log)
             dt = max(time.time() - t, 1e-3)
             self._put(q, dict(b=b, files=files, bytes=n, errs=errs, dl_s=dt, have_raw=have))
             if self.stop.is_set():
@@ -222,6 +246,7 @@ class Dataset:
                 pd.DataFrame(j["previews"]).to_parquet(p, index=False)
                 paths.append(p)
             for f in good:                                                # 原始文件已写进网盘缓存，本地的可以删
+                shutil.rmtree(os.path.join(self.src, f["path"]) + ".d", ignore_errors=True)
                 if not f["path"].endswith((".tsv", ".json", ".csv")):
                     try:
                         os.remove(os.path.join(self.src, f["path"]))
@@ -238,11 +263,12 @@ class Dataset:
             self.log(f"[{self.uid}] {j['b']['name']} 完成：{j['n']} 条，失败 {len(j['failed'])}，空 {j['empty']}；下载 {j['bytes'] / 1e9:.1f} GB / {j['dl_s']:.0f} s，处理 {j['pr_s']:.0f} s，"
                      f"上传 {size / 1e9:.1f} GB / {time.time() - t:.0f} s；本地剩 {free_gb(self.a.work):.0f} GB，24 小时内已传 {self.quota.used() / 1e9:.0f} GB")
 
-    def _process(self, name, units, folder):
+    def _process(self, name, units, folder, per_file=0):
         w = store.BatchWriter(folder, name)
-        failed, previews, empty = [], [], 0
-        for k, (t, r) in enumerate(self.pool.map(self.tasks(units), self.log)):
-            self.step = f"{name} 已处理 {k + 1}/{len(units)} 条"
+        tasks, failed = self.tasks(units, per_file)
+        previews, empty = [], 0
+        for k, (t, r) in enumerate(self.pool.map(tasks, self.log)):
+            self.step = f"{name} 已处理 {k + 1}/{len(tasks)} 条"
             if "error" in r:
                 failed.append({k: r.get(k) for k in ("record", "error", "trace")})
                 continue
@@ -252,9 +278,9 @@ class Dataset:
                          for q in r["previews"]]
         for e in failed[:5]:
             self.log(f"[{self.uid}]   处理失败 {e['record']}：{e['error']}")
-        if empty > 0.5 * max(len(units), 1):
-            self.log(f"[{self.uid}]   注意：{empty}/{len(units)} 条没有可处理的信号（通道名认不出或记录太短）")
-        return w.close(), failed, previews, empty
+        if empty > 0.5 * max(len(tasks), 1):
+            self.log(f"[{self.uid}]   注意：{empty}/{len(tasks)} 条没有可处理的信号（通道名认不出或记录太短）")
+        return w.close(), failed, previews, empty, len(tasks)
 
     # ---------- 入口 ----------
     def reset(self):
@@ -309,7 +335,7 @@ class Dataset:
         todo = [b for b in pl["batches"] if b["name"] not in done][: self.a.max_batches or None]
         self.log(f"[{self.uid}] {self.ds.get('name', '')[:50]}：{pl['records']} 条记录，{pl['subjects']} 人，{pl['bytes'] / 1e9:.1f} GB，{len(pl['batches'])} 批，已完成 {len(done)}")
         if todo:
-            errs = [] if drive.unpack(self.raw_dir, "common", self.src) else fetch.download(pl["common"], self.src, self.a.threads, self.log)[1]
+            errs = [] if drive.unpack(self.raw_dir, "common", self.src) else fetch.download(pl["common"], self.src, self.threads, self.log)[1]
             if not self.a.no_raw and not os.path.exists(os.path.join(self.state, "common.json")) and pl["common"]:
                 bad = {e["path"] for e in errs}
                 paths, rows = drive.pack([f for f in pl["common"] if f["path"] not in bad], self.src, self.raw_dir, "common")
@@ -326,8 +352,8 @@ class Dataset:
                 t = time.time()
                 bad = {e["path"] for e in j["errs"]}
                 units = [u for u in j["b"]["units"] if u["rec"] not in bad]
-                shards, failed, previews, empty = self._process(j["b"]["name"], units, self.out)
-                self._put(q2, dict(j, shards=shards, failed=failed, previews=previews, empty=empty, n=len(units), pr_s=time.time() - t))
+                shards, failed, previews, empty, n = self._process(j["b"]["name"], units, self.out)
+                self._put(q2, dict(j, shards=shards, failed=failed, previews=previews, empty=empty, n=n, pr_s=time.time() - t))
             self._put(q2, None)
             down.join()
             up.join()
@@ -369,13 +395,13 @@ class Dataset:
         mid = [cand[i] for i in sorted({round((0.25 + 0.5 * x / max(n - 1, 1)) * (len(cand) - 1)) for x in range(n)})] if len(cand) >= n else (cand + [u for u in us if u not in cand])[:n]
         files = pl["common"] + [f for u in mid for f in u["files"]]
         t = time.time()
-        size, errs = fetch.download(files, self.src, self.a.threads, self.log)
+        size, errs = fetch.download(files, self.src, self.threads, self.log)
         dl = time.time() - t
-        shards, failed, previews, _ = self._process("b0001", mid, os.path.join(folder, self.uid))
+        shards, failed, previews, _, n_rec = self._process("b0001", mid, os.path.join(folder, self.uid), -(-n // max(len(mid), 1)))
         s = store.Store(os.path.join(folder, self.uid))
         r = report.write(os.path.join(folder, "reports"), self.uid, self.ds.get("name", ""), s.groups, s.records, failed, previews,
                          dict(total_gb=round(pl["bytes"] / 1e9, 2), total_records=pl["records"], total_subjects=pl["subjects"], skipped=pl["skipped"]))
-        self.log(f"[{self.uid}] 抽样 {len(mid)} 条，下载 {size / 1e6:.0f} MB / {dl:.0f} s，处理 {time.time() - t - dl:.0f} s：" +
+        self.log(f"[{self.uid}] 抽样 {n_rec} 条，下载 {size / 1e6:.0f} MB / {dl:.0f} s，处理 {time.time() - t - dl:.0f} s：" +
                  "；".join(f"{k} {v['records']} 组 {v['channels_median']:.0f} 通道 {v['fs_native']} Hz 峰值 {v['peak_median']} 标记 {v['flagged_windows_pct']}%" for k, v in r["signals"].items()) +
                  (f"；失败 {len(failed)}" if failed else "") + (f"；空 {r.get('empty')}" if r.get("empty") else ""))
         shutil.rmtree(self.local, ignore_errors=True)

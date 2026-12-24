@@ -114,7 +114,34 @@ def huggingface(ref):
     return out
 
 
-PLATFORMS = dict(physionet=physionet, openneuro=openneuro, nemar=nemar, zenodo=zenodo, figshare=figshare, huggingface=huggingface)
+def osf(ref):
+    """ref 为项目编号，如 q6r3w。"""
+    out, todo = [], [(f"https://api.osf.io/v2/nodes/{ref}/files/osfstorage/?page[size]=100", "")]
+    while todo:
+        url, pre = todo.pop()
+        while url:
+            j = _get(url).json()
+            for d in j["data"]:
+                a = d["attributes"]
+                if a["kind"] == "folder":
+                    todo.append((d["relationships"]["files"]["links"]["related"]["href"] + "?page[size]=100", f"{pre}{a['name']}/"))
+                else:
+                    h = (a.get("extra") or {}).get("hashes", {}).get("sha256", "")
+                    out.append(dict(path=pre + a["name"], size=int(a["size"]) if a.get("size") else -1, url=d["links"]["download"], algo="sha256" if h else "", checksum=h))
+            url = j["links"].get("next")
+    return out
+
+
+def github(ref):
+    """ref 形如 作者/仓库 或 作者/仓库/分支、标签或提交号。"""
+    owner, repo, *rev = ref.split("/", 2)
+    rev = rev[0] if rev else _get(f"https://api.github.com/repos/{owner}/{repo}").json()["default_branch"]
+    j = _get(f"https://api.github.com/repos/{owner}/{repo}/git/trees/{rev}?recursive=1").json()
+    return [dict(path=f["path"], size=int(f["size"]), url=f"https://raw.githubusercontent.com/{owner}/{repo}/{rev}/{urllib.parse.quote(f['path'])}", algo="git", checksum=f["sha"])
+            for f in j["tree"] if f["type"] == "blob"]
+
+
+PLATFORMS = dict(physionet=physionet, openneuro=openneuro, nemar=nemar, zenodo=zenodo, figshare=figshare, huggingface=huggingface, osf=osf, github=github)
 
 
 def list_files(platform, ref):

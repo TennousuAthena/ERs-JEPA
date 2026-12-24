@@ -6,7 +6,7 @@ import traceback
 
 import numpy as np
 
-from . import __version__, qc
+from . import __version__, loader, qc
 from .channels import unit_ok
 from .config import load_signals, profile_hash
 from .preprocess import min_seconds, preprocess
@@ -76,7 +76,7 @@ def record_row(base, subject, ent, hours, n_groups, source_file, info, skipped=(
 
 
 def process(task):
-    """task：root rec layout uid tmp rules subject_re preview。返回 dict，出错时带 error，不抛异常。"""
+    """task：root rec layout uid tmp rules subject_re preview；不规则来源另有 loader 和 item（见 loader.py）。返回 dict，出错时带 error，不抛异常。"""
     if _SIG is None:
         _init()
     t0 = time.time()
@@ -89,9 +89,19 @@ def process(task):
     else:
         m = re.search(task.get("subject_re") or r"(?!)", rec)
         subject = m.group(1) if m else rid
+    item = task.get("item")
+    if item:                                                              # 不规则来源：记录名和受试者由读取脚本给出
+        rid, subject = item["record"], item["subject"]
+        ent = dict(ses=str(item.get("session", "")), task=str(item.get("task", "")), run=str(item.get("run", "")))
     base = dict(dataset=task["uid"], record=rid)
     try:
-        r = read_record(task["root"], rec, Rules(_SIG, **task["rules"]), task["layout"])
+        rules = Rules(_SIG, **task["rules"])
+        if item:
+            path = os.path.join(task["root"], rec)
+            r = loader.load(task["loader"]).read(path, item, path + ".d", rules)
+            rec = f"{rec}!{item['member']}" if item.get("member") else rec
+        else:
+            r = read_record(task["root"], rec, rules, task["layout"])
         rows, skipped, previews, hours = [], [], [], 0.0
         with open(task["tmp"], "wb") as fh:
             for g in r.groups:
