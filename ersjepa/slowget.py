@@ -12,19 +12,12 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 from . import drive, fetch
-from .sources import S
-
-
-def total_size(url):
-    r = S.get(url, headers={"Range": "bytes=0-0"}, stream=True, timeout=120)
-    r.raise_for_status()
-    return int(r.headers["Content-Range"].split("/")[1])
 
 
 def run(url, out, name, part_mb=512, threads=8, work="/content/slowget", log=print):
     os.makedirs(out, exist_ok=True)
     os.makedirs(work, exist_ok=True)
-    size, step = total_size(url), part_mb * 2 ** 20
+    size, step = fetch.remote_size(url), part_mb * 2 ** 20
     n = -(-size // step)
     for k in range(n):
         a, b = k * step, min((k + 1) * step, size)

@@ -37,10 +37,13 @@ class Quota:
 
     def __init__(self, path, daily_gb):
         self.path, self.limit, self.lock = path, daily_gb * 1e9, threading.Lock()
-        self.rows = []
-        if os.path.exists(path):
-            with open(path) as f:
-                self.rows = [json.loads(x) for x in f if x.strip()]
+
+    @property
+    def rows(self):
+        if not os.path.exists(self.path):
+            return []
+        with open(self.path) as f:
+            return [json.loads(x) for x in f if x.strip()]
 
     def used(self):
         cut = time.time() - 86400
@@ -55,11 +58,8 @@ class Quota:
             time.sleep(1200)
 
     def add(self, n):
-        with self.lock:
-            self.rows.append(dict(t=time.time(), bytes=int(n)))
-            tmp = "\n".join(json.dumps(r) for r in self.rows) + "\n"
-            with open(self.path, "w") as f:
-                f.write(tmp)
+        with self.lock, open(self.path, "a") as f:
+            f.write(json.dumps(dict(t=time.time(), bytes=int(n))) + "\n")
 
 
 def pack(files, root, folder, prefix, max_bytes=2 * 10 ** 9, threads=4):

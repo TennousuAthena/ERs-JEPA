@@ -51,6 +51,30 @@ def _preview(g, r, prof):
                 raw=raw[a:b].astype(np.float32), out=out[a2:b2].astype(np.float32), raw_psd=_psd(raw, g.fs), out_psd=_psd(out, r["fs"]))
 
 
+def group_row(base, signal, prof, p, names, units, seconds, start=0.0, pos=None, status=None):
+    """一个通道组的索引行。p 是 preprocess 的结果。"""
+    C, T = p["data"].shape
+    f, flat = p["flags"], p["flat"]
+    return dict(base, start_s=float(start), signal=signal, profile_hash=profile_hash(prof), fs=p["fs"], fs_native=p["fs_native"], n_ch=C, n_samples=T,
+                duration_s=seconds, n_win=f.shape[1], win_s=float(prof["qc"]["win"]), ch_names=list(names), units=list(units),
+                unit_ok=all(u == units[0] for u in units) and unit_ok(units[0], float(np.median(p["scale"][~flat])) if (~flat).any() else 0.0),
+                center=p["center"].tolist(), scale=p["scale"].tolist(), flat=flat.tolist(),
+                ch_pos=[list(map(float, q)) if q else [] for q in pos] if pos else None,
+                ch_status=list(status) if status and any(status) else None,
+                flagged=[float(v) for v in ((f & ~np.uint8(qc.STIM)) != 0).mean(1)] if f.shape[1] else [0.0] * C,
+                peak=float(np.abs(p["data"].astype(np.float32)).max()), n_nonfinite=p["n_nonfinite"], n_overflow=p["n_overflow"], line_f0=p["line_f0"])
+
+
+def record_row(base, subject, ent, hours, n_groups, source_file, info, skipped=(), unused=()):
+    """一条记录的索引行。"""
+    family = f"{base['dataset']}:{subject}"
+    return dict(base, subject=subject, session=ent.get("ses", ""), task=ent.get("task", ""), run=ent.get("run", ""), split=split_of(family), family=family,
+                hours=hours, n_groups=n_groups, source_file=source_file, coord=info.get("coord", ""), prefilter=str(info.get("prefilter", "")),
+                truncated=bool(info.get("truncated", False)), discontinuous=bool(info.get("discontinuous", False)), joined=bool(info.get("joined", False)), trimmed=int(info.get("trimmed", 0)),
+                meg_note=info.get("meg", ""), skipped=str(list(skipped)[:20]) if skipped else "", n_skipped=len(skipped), skipped_s=float(sum(s["seconds"] for s in skipped)),
+                n_unused=len(unused), unused="; ".join(unused)[:4000], code_version=__version__)
+
+
 def process(task):
     """task：root rec layout uid tmp rules subject_re preview。返回 dict，出错时带 error，不抛异常。"""
     if _SIG is None:
@@ -77,32 +101,17 @@ def process(task):
                     skipped.append(dict(signal=g.signal, n_ch=len(g.names), seconds=round(dur, 2), why="too_short"))
                     continue
                 p = preprocess(g.get, g.fs, prof, n_channels=len(g.names), n_samples=g.n)
-                C, T = p["data"].shape
                 off = fh.tell()
                 fh.write(p["data"].tobytes())
                 foff = fh.tell()
                 fh.write(p["flags"].tobytes())
-                f = p["flags"]
-                rows.append(dict(base, start_s=float(g.start), signal=g.signal, profile_hash=profile_hash(prof), fs=p["fs"], fs_native=p["fs_native"], n_ch=C, n_samples=T,
-                                 duration_s=dur, n_win=f.shape[1], win_s=float(prof["qc"]["win"]), ch_names=list(g.names), units=list(g.units),
-                                 unit_ok=all(u == g.units[0] for u in g.units) and unit_ok(g.units[0], float(np.median(p["scale"][~p["flat"]])) if (~p["flat"]).any() else 0.0),
-                                 center=p["center"].tolist(), scale=p["scale"].tolist(), flat=p["flat"].tolist(),
-                                 ch_pos=[list(map(float, q)) if q else [] for q in g.pos] if g.pos else None,
-                                 ch_status=list(g.status) if g.status and any(g.status) else None,
-                                 flagged=[float(v) for v in ((f & ~np.uint8(qc.STIM)) != 0).mean(1)] if f.shape[1] else [0.0] * C,
-                                 peak=float(np.abs(p["data"].astype(np.float32)).max()), n_nonfinite=p["n_nonfinite"], n_overflow=p["n_overflow"],
-                                 line_f0=p["line_f0"], tmp_offset=off, tmp_flags=foff))
+                rows.append(dict(group_row(base, g.signal, prof, p, g.names, g.units, dur, g.start, g.pos, g.status), tmp_offset=off, tmp_flags=foff))
                 hours = max(hours, dur / 3600)
                 if task.get("preview"):
                     q = _preview(g, p, prof)
                     if q:
                         previews.append(q)
-        family = f"{task['uid']}:{subject}"
-        record = dict(base, subject=subject, session=ent.get("ses", ""), task=ent.get("task", ""), run=ent.get("run", ""), split=split_of(family), family=family,
-                      hours=hours, n_groups=len(rows), source_file=rec, coord=r.info.get("coord", ""), prefilter=str(r.info.get("prefilter", "")),
-                      truncated=bool(r.info.get("truncated", False)), discontinuous=bool(r.info.get("discontinuous", False)), joined=bool(r.info.get("joined", False)), trimmed=int(r.info.get("trimmed", 0)),
-                      meg_note=r.info.get("meg", ""), skipped=str(skipped[:20]) if skipped else "", n_skipped=len(skipped), skipped_s=float(sum(s["seconds"] for s in skipped)),
-                      n_unused=len(r.unused), unused="; ".join(r.unused)[:4000], code_version=__version__)
+        record = record_row(base, subject, ent, hours, len(rows), rec, r.info, skipped, r.unused)
         events = [dict(base, onset_s=float(o), duration_s=float(d), label=str(l)[:200]) for o, d, l in r.events]
         why = "" if rows else ("too_short" if skipped else "no_signal")
         return dict(base, tmp=task["tmp"], groups=rows, meta=record, events=events, previews=previews, empty=why, seconds=time.time() - t0)

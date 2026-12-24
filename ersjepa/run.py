@@ -57,12 +57,12 @@ class Pool:
             self.ex.shutdown(wait=False, cancel_futures=True)
         self.ex = None
 
-    def map(self, tasks, log):
+    def map(self, tasks, log, fn=worker.process):
         left, n = list(tasks), self.n
         while left and n > 1:
             if self.ex is None:
                 self._open(n)
-            futs = {self.ex.submit(worker.process, t): t for t in left}
+            futs = {self.ex.submit(fn, t): t for t in left}
             left = []
             for f in as_completed(futs):
                 try:
@@ -79,10 +79,10 @@ class Pool:
             if self.ex is None:
                 self._open(1)
             try:
-                yield t, self.ex.submit(worker.process, t).result()
+                yield t, self.ex.submit(fn, t).result()
             except BrokenProcessPool:
                 self._reset()
-                yield t, dict(dataset=t["uid"], record=t["rec"], error="进程被系统终止（可能内存不足）", trace="", seconds=0)
+                yield t, dict(dataset=t["uid"], record=t.get("rec", ""), error="进程被系统终止（可能内存不足）", trace="", seconds=0)
         if n <= 1:
             self._reset()                                                 # 下一批恢复成满额进程
 
@@ -365,6 +365,8 @@ def main(argv=None):
         os.makedirs(os.path.join(a.root, "state"), exist_ok=True)
         quota = drive.Quota(os.path.join(a.root, "state", "uploads.jsonl"), a.daily_gb)
 
+    from .bigzip import ZipDataset
+
     def one_pass(todo, redo):
         bad = []
         for d in todo:
@@ -374,7 +376,7 @@ def main(argv=None):
                 log("收到重启要求，退出")
                 raise SystemExit(75)
             try:
-                x = Dataset(d, a, log, pool, quota)
+                x = (ZipDataset if d["platform"] == "zip" else Dataset)(d, a, log, pool, quota)
                 if redo:
                     x.reset()
                 x.sample(a.sample, a.out) if a.sample else x.run()

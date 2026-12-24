@@ -47,6 +47,13 @@ def _part(url, fd, a, b, tries=8, shift=0):
     raise IOError(f"下载失败：{err}")
 
 
+def remote_size(url):
+    """服务器上文件的大小（用一个字节的分段请求问）。"""
+    with _session().get(url, headers={"Range": "bytes=0-0"}, stream=True, timeout=120) as r:
+        r.raise_for_status()
+        return int(r.headers["Content-Range"].split("/")[1])
+
+
 def digest(path, algo):
     if algo == "git":
         h = hashlib.sha1(f"blob {os.path.getsize(path)}\0".encode())

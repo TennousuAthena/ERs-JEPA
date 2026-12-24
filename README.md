@@ -20,7 +20,9 @@
 打开 [notebooks/colab_run.ipynb](https://colab.research.google.com/github/TennousuAthena/ERs-JEPA/blob/main/notebooks/colab_run.ipynb)，全部运行，按提示授权谷歌网盘。
 
 - 需要先在网盘的 `ERs-JEPA/` 下放一份 `datasets.csv`（格式见 [configs/datasets.example.csv](configs/datasets.example.csv)）。
-- 下载、处理、上传三条线并行；每批数据确认传上网盘后才记为完成。断开后重新运行，会从没完成的那批接着跑。
+- 下载、处理、上传三条线并行；每批数据确认传上网盘后才记为完成。意外退出会自动重启；Colab 断开后重新“全部运行”，会从没完成的那批接着跑。
+- 运行参数写在网盘的 `ERs-JEPA/run.json`，例如 `{"args": "--skip 编号1,编号2 --batch-gb 8"}`。
+- 同一个网盘文件夹同时只允许一个运行环境写入（看 `state/keeper.json` 里的心跳）。
 - 谷歌网盘每人每天最多上传 750 GB，默认每 24 小时传到 720 GB 就暂停等待。
 
 先抽几条看效果，不存原始数据：
@@ -56,6 +58,7 @@ uV = s.get(0, physical=True)                                            # 还原
 ## 支持的数据
 
 - 平台：PhysioNet、OpenNeuro、NEMAR、Zenodo、Figshare、Hugging Face 的公开数据。
+- 单个大 zip 里的大量短 WFDB 记录（如 MIMIC-IV-ECG）：表里 `platform` 写 `zip`、`ref` 写下载地址，不解压直接处理；`raw/<编号>/SHA256SUMS.txt` 存在时逐文件核对。
 - 格式：BIDS（EDF、BDF、BrainVision、EEGLAB、FIF、CTF、KIT）、WFDB、EDF。EDF 里采样率不同的通道各自按原始采样率读取。
 
 各数据集的许可和引用要求以原始页面为准。

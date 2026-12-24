@@ -45,6 +45,10 @@ class BatchWriter:
         self.fh, self.pos = open(os.path.join(self.out, self.name), "wb"), 0
 
     def add(self, tmp, groups, record, events):
+        self.add_many(tmp, groups, [record], events)
+
+    def add_many(self, tmp, groups, records, events=()):
+        """tmp 里可以有多条记录的数据，groups 各带自己在 tmp 里的偏移。"""
         with open(tmp, "rb") as f:
             for g in groups:
                 size = g["n_ch"] * g["n_samples"] * 2
@@ -66,7 +70,7 @@ class BatchWriter:
                 self.ff.write(f.read(n))
                 self.rows["groups"].append(dict(g, shard=self.name, offset=start, flags_file=self.flags_name, flags_offset=self.fpos))
                 self.fpos += n
-        self.rows["records"].append(record)
+        self.rows["records"] += records
         self.rows["events"] += events
         os.remove(tmp)
 
