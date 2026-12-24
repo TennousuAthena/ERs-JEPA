@@ -1,0 +1,4 @@
+uid,name,platform,ref,layout,order,signal_map,name_map,include,exclude,record_re,subject_re
+eegmmidb,EEG Motor Movement/Imagery,physionet,eegmmidb/1.0.0,edf,1,,,,,,(S\d{3})/
+emgdb,Needle EMG examples,physionet,emgdb/1.0.0,wfdb,2,"{""semg"": ""needle_emg""}",,,,,
+walking-emg,Parkinson gait EMG,nemar,nm001357,bids,3,,,,,,

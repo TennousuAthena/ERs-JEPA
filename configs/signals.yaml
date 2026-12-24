@@ -1,0 +1,32 @@
+# 各类生理信号的统一预处理参数。
+# 每类信号走同一串步骤：非有限值置 0 → 去工频 → 带通 → 重采样到固定采样率 → 整条记录逐通道稳健缩放（中位数 / 四分位距）→ float16。
+# 存盘不截断；训练读取时按 clamp 截断。
+#
+# fs      存储采样率 Hz
+# band    [高通通带边, 低通通带边] Hz，null 表示不做
+# l_trans 高通过渡带宽 Hz（不写用 MNE 默认）
+# line    notch = 50/60 Hz 及谐波陷波；sinefit = 正弦拟合（刺激锁定信号，陷波会把刺激伪迹振铃到诱发波上）；null = 不处理
+# clamp   读取时的截断阈值（单位：四分位距）
+# window / patch  训练时的窗长与分块（秒）；epoch 表示按刺激时间切段
+# min_fs  原始采样率低于此值的通道不当作该类信号处理（例如 1 Hz 的肌电包络）
+# qc      质量标记：win 窗长（秒）；amp / jump 幅度异常、跳变的稳健 z 阈值，null = 不标（真实收缩、眨眼本来就又大又陡）
+# source  meta = Meta Universal Brain Model 的预设值；ext = 按同一做法推广；init = 初值，未验证
+eeg:         {fs: 200,   band: [0.1, 75],                  line: notch,   clamp: 20,  window: 8,     patch: 0.5,    min_fs: 80,   unit: uV, qc: {win: 1,  amp: 8,    jump: 12},   source: meta}
+meg_mag:     {fs: 200,   band: [0.1, 75],                  line: notch,   clamp: 20,  window: 8,     patch: 0.5,    min_fs: 150,  unit: fT, qc: {win: 1,  amp: 8,    jump: 12},   source: meta}
+meg_grad:    {fs: 200,   band: [0.1, 75],                  line: notch,   clamp: 20,  window: 8,     patch: 0.5,    min_fs: 150,  unit: fT/cm, qc: {win: 1, amp: 8,  jump: 12},   source: meta}
+ieeg:        {fs: 500,   band: [0.1, 200],                 line: notch,   clamp: 20,  window: 8,     patch: 0.5,    min_fs: 200,  unit: uV, qc: {win: 1,  amp: 8,    jump: 12},   source: meta}
+eog:         {fs: 200,   band: [0.1, 75],                  line: notch,   clamp: 100, window: 8,     patch: 0.5,    min_fs: 50,   unit: uV, qc: {win: 1,  amp: null, jump: null}, source: ext}
+ecg:         {fs: 500,   band: [0.67, 200], l_trans: 0.62, line: notch,   clamp: 100, window: 8,     patch: 0.5,    min_fs: 100,  unit: uV, qc: {win: 1,  amp: 8,    jump: null}, source: ext}
+semg:        {fs: 1000,  band: [5, 400],                   line: notch,   clamp: 100, window: 2,     patch: 0.1,    min_fs: 100,  unit: uV, qc: {win: 1,  amp: null, jump: null}, source: ext}
+needle_emg:  {fs: 4000,  band: [5, 1800],                  line: notch,   clamp: 100, window: 0.5,   patch: 0.02,   min_fs: 4000, unit: uV, qc: {win: 1,  amp: null, jump: null}, source: ext}
+egg_gastric: {fs: 10,    band: [0.01, 4],                  line: null,    clamp: 20,  window: 240,   patch: 10,     min_fs: 1,    unit: uV, qc: {win: 30, amp: 8,    jump: 12},   source: ext}
+ehg:         {fs: 20,    band: [0.1, 8],    l_trans: 0.05, line: null,    clamp: 20,  window: 120,   patch: 4,      min_fs: 16,   unit: uV, qc: {win: 10, amp: 8,    jump: 12},   source: ext}
+eda:         {fs: 8,     band: [null, 3.2],                line: null,    clamp: 100, window: 60,    patch: 2,      min_fs: 4,    unit: uS, qc: {win: 10, amp: null, jump: null}, source: ext}
+erg:         {fs: 1000,  band: [null, 400],                line: sinefit, clamp: 100, window: epoch, patch: 0.01,   min_fs: 900,  unit: uV, qc: {win: 1,  amp: null, jump: null}, source: ext}
+abr:         {fs: 8000,  band: [null, 3200],               line: sinefit, clamp: 100, window: epoch, patch: 0.0005, min_fs: 8000, unit: uV, qc: {win: 1,  amp: null, jump: null}, source: ext}
+ecochg:      {fs: 16000, band: [null, 6400],               line: sinefit, clamp: 100, window: epoch, patch: 0.0005, min_fs: 8000, unit: uV, qc: {win: 1,  amp: null, jump: null}, source: ext}
+sep:         {fs: 2000,  band: [1, 800],    l_trans: 0.5,  line: sinefit, clamp: 100, window: epoch, patch: 0.002,  min_fs: 2000, unit: uV, qc: {win: 1,  amp: null, jump: null}, source: ext}   # 体感诱发、脊髓电、神经电图
+egg_glottal: {fs: 10000, band: [20, 4000],  l_trans: 10,   line: null,    clamp: 20,  window: 1,     patch: 0.02,   min_fs: 8000, unit: a.u., qc: {win: 1, amp: null, jump: null}, source: ext}
+ppg:         {fs: 125,   band: [0.5, 12],                  line: null,    clamp: 20,  window: 8,     patch: 0.5,    min_fs: 30,   unit: a.u., qc: {win: 1, amp: 8,   jump: null}, source: init}
+abp:         {fs: 125,   band: [null, 40],                 line: null,    clamp: 100, window: 8,     patch: 0.5,    min_fs: 60,   unit: mmHg, qc: {win: 1, amp: null, jump: null}, source: init}
+resp:        {fs: 32,    band: [0.05, 10],                 line: null,    clamp: 20,  window: 30,    patch: 1,      min_fs: 8,    unit: a.u., qc: {win: 10, amp: 8,  jump: null}, source: init}

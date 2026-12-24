@@ -1,0 +1,19 @@
+[project]
+name = "ersjepa"
+version = "0.1.0"
+description = "Unified preprocessing for physiological signals"
+requires-python = ">=3.10"
+dependencies = ["numpy", "scipy", "pandas", "pyarrow", "pyyaml", "requests", "matplotlib", "mne>=1.8", "wfdb>=4.1", "h5py", "pymatreader"]
+
+[project.optional-dependencies]
+dev = ["pytest"]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["ersjepa"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

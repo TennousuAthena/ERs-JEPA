@@ -1,0 +1,118 @@
+"""统一预处理：所有信号同一串步骤，每类只改参数（configs/signals.yaml）。
+
+非有限值置 0 → 去工频 → 带通 → 重采样到固定采样率 → 整条记录逐通道稳健缩放 → float16。
+步骤顺序与 Meta neuralset 0.5.0 的 MneRaw._preprocess_raw 一致。存盘不截断，还原：x ≈ data * scale + center。
+"""
+import mne
+import numpy as np
+
+from . import linefit, qc
+
+F16_MAX = 65000.0
+
+
+def mains_freqs(fs):
+    """50、60 Hz 及谐波：≤300 Hz，且陷波阻带落在 Nyquist 以下（与 neuralset 一致）。"""
+    ny = fs / 2
+    return sorted({float(f) for base in (50.0, 60.0) for f in np.arange(base, min(ny, 301), base) if f * 1.0025 + 0.5 < ny})
+
+
+def highpass_seconds(prof):
+    """高通滤波器的长度（秒）。记录比它短时低频会失真，这样的记录应当先拼接或跳过。"""
+    low = prof["band"][0]
+    if low is None:
+        return 0.0
+    trans = prof.get("l_trans") or min(max(0.25 * low, 2.0), low)
+    return 3.3 / trans
+
+
+def min_seconds(prof):
+    """能处理的最短记录：高通滤波器长度；没有高通的取 0.05 秒。"""
+    return max(highpass_seconds(prof), 0.05)
+
+
+def _line_plan(get, C, T, fs, seconds=120.0):
+    """正弦拟合前先在中间一段上检测工频：基频是多少、哪些通道受影响。"""
+    n = int(min(T, seconds * fs))
+    a = (T - n) // 2
+    seg = np.nan_to_num(np.asarray(get(np.arange(C), a, a + n), dtype=np.float64), nan=0.0, posinf=0.0, neginf=0.0)
+    det = linefit.detect_line_ex(seg, fs)
+    return dict(f0=det["f0"], channels=det["channels"], db=float(det["db"]), pre_notched=det["pre_notched"])
+
+
+def _scale(y, active):
+    """逐通道中位数与四分位距。大半是平线的通道（电极脱落）只用有信号的窗估计，否则尺度会塌成 0。"""
+    q25, center, q75 = np.percentile(y, [25, 50, 75], axis=1)
+    scale = q75 - q25
+    if active is not None:
+        w = y.shape[1] // active.shape[1]
+        for c in np.flatnonzero((~active).mean(1) > 0.5):
+            if active[c].sum() >= 4:
+                v = y[c, :active.shape[1] * w].reshape(active.shape[1], w)[active[c]].ravel()
+                a, center[c], b = np.percentile(v, [25, 50, 75])
+                scale[c] = b - a
+    flat = ~(scale > 1e-12)
+    scale[flat] = 1.0
+    return center, scale, flat
+
+
+def _chunk(x, fs, prof, plan):
+    x = np.array(x, dtype=np.float64, ndmin=2)
+    q = prof["qc"]
+    bad = ~np.isfinite(x)
+    n_bad = int(bad.sum())
+    if n_bad:
+        x[bad] = 0.0
+    flags = qc.flag_native(x, fs, q["win"], bad if n_bad else None)
+
+    if prof["line"] == "notch":
+        freqs = mains_freqs(fs)
+        if freqs:
+            x = mne.filter.notch_filter(x, fs, np.array(freqs), phase="zero", verbose="ERROR")
+    elif prof["line"] == "sinefit" and plan["f0"] is not None and plan["channels"].any():
+        n_h = max(int((min(prof["fs"], fs) / 2 * 0.98) // plan["f0"]), 1)
+        x[plan["channels"]] = linefit.remove_line_sinusoid(x[plan["channels"]], fs, plan["f0"], n_harm=n_h, f_split=1e9)
+
+    low, high = prof["band"]
+    if high is not None and high >= fs / 2:
+        high = None
+    if low is not None or high is not None:
+        x = mne.filter.filter_data(x, fs, low, high, l_trans_bandwidth=prof.get("l_trans", "auto"), verbose="ERROR")
+    if abs(fs - prof["fs"]) > 1e-9:
+        x = mne.filter.resample(x, up=float(prof["fs"]), down=float(fs), verbose="ERROR")
+
+    active = (flags & qc.FLAT) == 0 if flags.shape[1] else None
+    center, scale, flat = _scale(x, active)
+    z = (x - center[:, None]) / scale[:, None]
+    flags = qc.merge(flags, qc.flag_processed(z, prof["fs"], q["win"], q["amp"], q["jump"])) if flags.shape[1] else flags
+    over = int((np.abs(z) > F16_MAX).sum())
+    np.clip(z, -F16_MAX, F16_MAX, out=z)
+    return z.astype(np.float16), flags, center, scale, flat, n_bad, over
+
+
+def preprocess(x, fs, prof, n_channels=None, n_samples=None, max_samples=6e7):
+    """x：(通道, 采样点) 的数组，或函数 get(idx, start, stop) → 数组（大文件按通道分块读，内存不随记录大小涨）。
+    返回 dict：data (C, T') float16、flags (C, 窗数) uint8、center、scale、flat、fs、fs_native、n_nonfinite、line_f0 等。"""
+    if callable(x):
+        get, C, T = x, n_channels, n_samples
+    else:
+        arr = np.atleast_2d(np.asarray(x))
+        C, T = arr.shape
+        get = lambda idx, a=0, b=None: arr[idx, a:b]
+    plan = _line_plan(get, C, T, fs) if prof["line"] == "sinefit" else dict(f0=None, channels=np.zeros(C, bool), db=0.0, pre_notched=None)
+    step = max(1, int(max_samples // max(T, 1)))
+    parts = []
+    for i in range(0, C, step):
+        idx = np.arange(i, min(i + step, C))
+        sub = dict(plan, channels=plan["channels"][idx])
+        parts.append(_chunk(get(idx, 0, T), fs, prof, sub))
+    data, flags, center, scale, flat = (np.concatenate([p[k] for p in parts]) for k in range(5))
+    return dict(data=data, flags=flags, center=center, scale=scale, flat=flat, fs=float(prof["fs"]), fs_native=float(fs),
+                n_nonfinite=sum(p[5] for p in parts), n_overflow=sum(p[6] for p in parts), line_f0=plan["f0"], line_db=plan["db"],
+                pre_notched=plan["pre_notched"])
+
+
+def load_window(data, prof):
+    """训练时读取：按该类信号的阈值截断。"""
+    y = np.asarray(data, dtype=np.float32)
+    return y if prof["clamp"] is None else np.clip(y, -prof["clamp"], prof["clamp"])
