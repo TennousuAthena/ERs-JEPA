@@ -1,4 +1,6 @@
 """各平台的文件清单：统一成 [dict(path, size, url, algo, checksum)]。"""
+import gzip
+import json
 import re
 import time
 import urllib.parse
@@ -17,7 +19,7 @@ def _get(url, tries=6, **kw):
             r = S.get(url, timeout=90, **kw)
             if r.status_code == 200:
                 return r
-            if r.status_code in (403, 404):
+            if r.status_code in (403, 404, 413):
                 r.raise_for_status()
             err = f"HTTP {r.status_code}"
         except (requests.ConnectionError, requests.Timeout) as e:
@@ -80,8 +82,14 @@ def nemar(ref):
     idx = _get(f"https://data.nemar.org/{ds}/").json()
     ver = ver or idx["latest"]
     v = next(x for x in idx["versions"] if x["version"] == ver)
-    return [dict(path=f["path"], size=int(f["size"]), url=f.get("bytes_url") or f["url"], algo=f.get("checksum_algorithm", ""), checksum=f.get("checksum", ""))
-            for f in _get("https://data.nemar.org" + v["manifest_url"]).json()]
+    url = "https://data.nemar.org" + v["manifest_url"]
+    try:
+        rows = _get(url).json()
+    except requests.HTTPError as e:
+        if e.response.status_code != 413:
+            raise
+        rows = json.loads(gzip.decompress(_get(url.replace("manifest.json", "files.json.gz")).content))      # 超过 3.8 万个文件
+    return [dict(path=f["path"], size=int(f["size"]), url=f.get("bytes_url") or f["url"], algo=f.get("checksum_algorithm", ""), checksum=f.get("checksum", "")) for f in rows]
 
 
 def zenodo(ref):

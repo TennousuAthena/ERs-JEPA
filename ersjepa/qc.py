@@ -29,7 +29,9 @@ def flag_native(x, fs, win_s, bad=None, flat_rel=1e-3, clip_frac=0.2, clip_min_n
     mx, mn = xw.max(-1, keepdims=True), xw.min(-1, keepdims=True)
     at_edge = ((xw == mx) | (xw == mn)).sum(-1)
     hi, lo = x.max(axis=1)[:, None, None], x.min(axis=1)[:, None, None]
-    tol = ceil_tol * np.maximum(hi - lo, 1e-12)
+    sub = x[:, ::max(1, x.shape[1] // 200000)]
+    p5, p95 = np.percentile(sub, [5, 95], axis=1)
+    tol = ceil_tol * np.maximum(np.minimum((hi - lo)[:, 0, 0], 10 * (p95 - p5)), 1e-12)[:, None, None]      # 个别大尖峰不能把容差撑大
     near_ceiling = ((xw >= hi - tol) | (xw <= lo + tol)).mean(-1)          # 带噪的 ADC 饱和平台
     clipped = (at_edge >= max(clip_min_n, clip_frac * w)) | (near_ceiling >= ceil_frac)
     flags |= (clipped & ((flags & FLAT) == 0)).astype(np.uint8) * np.uint8(CLIP)

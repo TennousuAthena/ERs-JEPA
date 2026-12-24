@@ -47,6 +47,23 @@ def from_name(name):
     return "eeg" if n.startswith("eeg") else None
 
 
+_STRONG = [("eog", re.compile(r"(^|[^a-z])(l|r|left|right|avg|h|v|bi|uni)*[\s_\-]*[hv]?eo(g|gh|gv)?\b|(^|[^a-z])(heo|veo)[grlud]?\b|eog", re.I)),
+           ("ecg", re.compile(r"(^|[^a-z])e[ck]g", re.I)), ("semg", re.compile(r"(^|[^a-z])emg|(^|[^a-z])chin\b", re.I))]
+
+
+def correct(name, sig):
+    """类型表写的是 EEG，名字却明明白白是眼电、心电或肌电：以名字为准。"""
+    if sig != "eeg":
+        return sig
+    return next((k for k, rx in _STRONG if rx.search(name)), sig)
+
+
+def norm(name):
+    """比对通道名用：去掉 POL / EEG 之类的前缀、-Ref 后缀、空格和大小写差异。"""
+    s = re.sub(r"^(pol|eeg|seeg|ecog|ieeg|emg|meg)[\s_:]+", "", name.strip().lower())
+    return re.sub(r"([-_ ]?(ref|le|avg))$|[\s.]", "", s)
+
+
 def from_bids(bids_type):
     return BIDS_TYPE.get((bids_type or "").strip().upper())
 

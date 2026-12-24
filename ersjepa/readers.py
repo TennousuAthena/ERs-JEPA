@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from . import bids
-from .channels import MNE_TYPE, from_bids, from_name, unit_factor
+from .channels import MNE_TYPE, correct, from_bids, from_name, norm, unit_factor
 from .edf import EDF
 
 
@@ -50,6 +50,7 @@ class Rules:
             if rx.search(name):
                 return self._ok(sig, fs)
         sig = from_bids(bids_type) if bids_type else (MNE_TYPE.get(mne_type) if mne_type else from_name(name))
+        sig = correct(name, sig)
         return self._ok(self.signal_map.get(sig, sig), fs)
 
     def _ok(self, sig, fs):
@@ -59,11 +60,13 @@ class Rules:
 
 
 def _bids_types(rows, labels):
-    """channels.tsv 与文件通道对应：先按名字，名字对不上而数目一致时按顺序。"""
+    """channels.tsv 与文件通道对应：先按原名，再按去掉前后缀的名字；都对不上而数目一致时按顺序。"""
     by = {r.get("name", ""): r for r in rows}
-    if rows and sum(l in by for l in labels) < 0.5 * len(labels) and len(rows) == len(labels):
+    alt = {norm(k): r for k, r in by.items()}
+    out = [by.get(l) or alt.get(norm(l)) or {} for l in labels]
+    if rows and sum(bool(m) for m in out) < 0.5 * len(labels) and len(rows) == len(labels):
         return list(rows)
-    return [by.get(l, {}) for l in labels]
+    return out
 
 
 def read_edf(path, rules, rows=(), pos=None):
@@ -182,6 +185,7 @@ def read_wfdb(base, rules):
     if not names and getattr(h, "seg_name", None):                       # 多段记录：通道信息在各段里
         h = wfdb.rdheader(base, rd_segments=True)
         names = list(h.get_sig_name() if hasattr(h, "get_sig_name") else [])
+    names = [n or f"ch{i}" for i, n in enumerate(names)] or [f"ch{i}" for i in range(h.n_sig or 0)]
     units = list(h.units or [""] * len(names))
     spf = list(getattr(h, "samps_per_frame", None) or [1] * len(names))
     by = {}

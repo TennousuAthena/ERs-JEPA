@@ -4,7 +4,7 @@ import pytest
 
 from ersjepa import qc
 from ersjepa.config import load_signals
-from ersjepa.preprocess import load_window, min_seconds, preprocess
+from ersjepa.preprocess import load_window, min_seconds, preprocess, resample
 
 SIG = load_signals()
 
@@ -72,3 +72,24 @@ def test_saturation_is_flagged_on_native_rate():
 def test_clamp_and_min_length():
     assert np.abs(load_window(np.array([[-500.0, 3.0]]), SIG["eeg"])).max() == 20
     assert round(min_seconds(SIG["eeg"])) == 33 and round(min_seconds(SIG["egg_gastric"])) == 330 and min_seconds(SIG["ecg"]) < 8
+
+
+@pytest.mark.parametrize("fs,fs_out,hi", [(256, 200, 75), (1024, 1000, 400), (256, 1000, 100), (1200, 200, 75), (48000, 8000, 3200), (58000 / 27, 1000, 400), (250.03, 200, 75), (2052.52, 1000, 400), (500, 200, 75)])
+def test_resample_keeps_time(fs, fs_out, hi):
+    """与解析值逐点比较：任何采样率组合都不能有时间漂移。"""
+    rng = np.random.default_rng(0)
+    f, ph = rng.uniform(hi * 0.02, hi, 30), rng.uniform(0, 6.28, 30)
+    sig = lambda t: np.sin(2 * np.pi * f[:, None] * t + ph[:, None]).sum(0)
+    n = int(fs * 40)
+    y = resample(sig(np.arange(n) / fs)[None], fs, fs_out)[0]
+    t = np.arange(y.size) / fs_out
+    m = (t > 2) & (t < 38)
+    assert y.size == round(n * fs_out / fs)
+    assert np.sqrt(np.mean((y[m] - sig(t[m])) ** 2)) / y[m].std() < 0.002
+
+
+def test_spikes_do_not_trigger_saturation_flag():
+    x = np.random.default_rng(3).normal(size=(1, 2000 * 60)) * 3
+    x[0, 5000] = 2e5
+    r = preprocess(x, 2000, SIG["semg"])
+    assert ((r["flags"] & qc.CLIP) > 0).mean() < 0.05

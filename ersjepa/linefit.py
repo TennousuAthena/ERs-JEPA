@@ -1,5 +1,6 @@
 """工频的检测与正弦拟合去除（CleanLine 思路）。用于刺激锁定的信号：陷波会把刺激伪迹振铃到诱发波上。"""
 import numpy as np
+from scipy import fft as sfft
 from scipy import signal
 
 
@@ -248,3 +249,55 @@ def remove_line_sinusoid(x, fs, f0, n_harm=None, win_s=10.0, fit_hp=None, nyq_gu
     for w in sorted(groups, reverse=True):
         y = _fit_pass(y, fs, f0, groups[w], w, refine_span, half, refine_harms, per_harmonic)
     return y
+
+
+def _peak(P, i0, i1):
+    """功率谱 P 在 [i0, i1) 内的峰位（抛物线插值，单位：频点）。"""
+    j = i0 + int(np.argmax(P[i0:i1]))
+    if 0 < j < len(P) - 1:
+        y0, y1, y2 = P[j - 1], P[j], P[j + 1]
+        return j + 0.5 * (y0 - y2) / (y0 - 2 * y1 + y2 + 1e-300)
+    return float(j)
+
+
+def remove_line_fast(x, fs, f0, n_harm, win_s=10.0, nyq_guard=0.95, half=5.0, max_ch=8, span=0.2, span0=0.05, span_h=0.01, pad=4):
+    """remove_line_sinusoid（不分谐波窗长）的快速版：同样是 50% 重叠的 win_s 窗、窗内逐谐波精修频率、Hann 交叉淡入淡出。
+    各谐波相隔 ≥50 Hz、窗长 10 s 时彼此正交，系数用投影直接算，不解最小二乘；频率精修共用一次补零 FFT。"""
+    x = np.atleast_2d(np.asarray(x, dtype=np.float64))
+    harms = np.array([h for h in range(1, n_harm + 1) if h * f0 < fs / 2 * nyq_guard])
+    C, T = x.shape
+    if not harms.size or T < 2 * fs:
+        return remove_line_sinusoid(x, fs, f0, n_harm=n_harm, win_s=win_s, f_split=1e9)
+    W = min(int(win_s * fs), T)
+    hop = max(W // 2, 1)
+    fit = narrowband_copy(x, fs, f0, list(harms), half=half)
+    acc, wsum = np.zeros_like(x), np.zeros(T)
+    starts = list(range(0, max(T - W, 0) + 1, hop)) or [0]
+    if starts[-1] + W < T:
+        starts.append(T - W)
+    win = np.hanning(W + 2)[1:-1]
+    taper = np.hanning(W)
+    t = np.arange(W) / fs
+    nfft = sfft.next_fast_len(int(pad * W), real=True)
+    df = fs / nfft
+    grid = np.linspace(f0 - span, f0 + span, 161)
+    for s in starts:
+        seg = fit[:, s:s + W]
+        seg = seg - seg.mean(axis=1, keepdims=True)
+        top = seg if C <= max_ch else seg[np.argsort(-(seg ** 2).sum(1))[:max_ch]]
+        P = (np.abs(sfft.rfft(top * taper, n=nfft, axis=1)) ** 2).sum(0)
+        E = np.zeros(grid.size)
+        for h in harms[:3]:
+            E += np.interp(grid * h / df, np.arange(len(P)), P) / (h * h)
+        fw = grid[int(np.argmax(E))]
+        fh = []
+        for h in harms:
+            c, sp = h * fw, span0 + span_h * h
+            i0, i1 = max(int((c - sp) / df), 1), min(int((c + sp) / df) + 2, len(P) - 1)
+            fh.append(_peak(P, i0, i1) * df if i1 > i0 + 1 else c)
+        A = np.exp(-2j * np.pi * np.outer(np.array(fh), t))                # (谐波, 窗)
+        coef = 2.0 / W * (seg @ A.T)                                       # (通道, 谐波)
+        acc[:, s:s + W] += (coef @ A.conj()).real * win
+        wsum[s:s + W] += win
+    wsum[wsum == 0] = 1
+    return x - acc / wsum

@@ -9,6 +9,7 @@ from ersjepa import plan, store
 from ersjepa.channels import from_name, unit_factor
 from ersjepa.config import load_signals
 from ersjepa.edf import EDF
+from ersjepa.preprocess import resample
 from ersjepa.readers import Rules, read_edf
 from ersjepa.worker import process
 
@@ -76,7 +77,7 @@ def test_worker_and_store_roundtrip(tmp_path):
     i = int(s.groups.index[s.groups.signal == "eeg"][0])
     y = s.get(i, physical=True)
     assert y.shape == (1, 90 * 200) and s.flags(i).shape == (1, 90)
-    ref = mne.filter.resample(mne.filter.filter_data(mne.filter.notch_filter(EDF(str(tmp_path / "raw" / "S01_n1.edf")).physical(0)[None], fs, [50, 60, 100, 120], verbose="ERROR"), fs, 0.1, 75, verbose="ERROR"), up=200, down=fs, verbose="ERROR")
+    ref = resample(mne.filter.filter_data(mne.filter.notch_filter(EDF(str(tmp_path / "raw" / "S01_n1.edf")).physical(0)[None], fs, [50, 60, 100, 120], verbose="ERROR"), fs, 0.1, 75, verbose="ERROR"), fs, 200)
     assert np.corrcoef(y[0], ref[0])[0, 1] > 0.99999
     assert s.groups.iloc[1 - i].units[0] == "uV"                                     # mV 换算成 µV
 

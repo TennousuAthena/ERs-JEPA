@@ -25,7 +25,7 @@ def record_of(path):
 
 def is_record(path):
     e = entities(path)
-    if record_of(path) != path or e.get("sub", "").lower() in ("emptyroom", "") or "noise" in e.get("task", "").lower():
+    if record_of(path) != path or e.get("sub", "").lower() in ("emptyroom", "") or "noise" in e.get("task", "").lower() or e.get("acq", "") in ("crosstalk", "calibration"):
         return False
     return e.get("split", "1").lstrip("0") in ("1", "")          # 分卷 FIF 只从第一卷读起，MNE 会接着读后面的
 

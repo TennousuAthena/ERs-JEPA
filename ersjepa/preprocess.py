@@ -1,10 +1,13 @@
 """统一预处理：所有信号同一串步骤，每类只改参数（configs/signals.yaml）。
 
 非有限值置 0 → 去工频 → 带通 → 重采样到固定采样率 → 整条记录逐通道稳健缩放 → float16。
-步骤顺序与 Meta neuralset 0.5.0 的 MneRaw._preprocess_raw 一致。存盘不截断，还原：x ≈ data * scale + center。
+步骤顺序与 Meta neuralset 0.5.0 的 MneRaw._preprocess_raw 一致（重采样换成了时间不漂移的多相滤波）。存盘不截断，还原：x ≈ data * scale + center。
 """
+from fractions import Fraction
+
 import mne
 import numpy as np
+from scipy import signal
 
 from . import linefit, qc
 
@@ -29,6 +32,23 @@ def highpass_seconds(prof):
 def min_seconds(prof):
     """能处理的最短记录：高通滤波器长度；没有高通的取 0.05 秒。"""
     return max(highpass_seconds(prof), 0.05)
+
+
+def resample(x, fs, fs_out):
+    """多相滤波重采样，输出第 k 点严格对应 k / fs_out 秒。
+
+    不用 MNE 的 FFT 法：它把补零后的长度取整，等效采样率与目标略有出入，长记录里时间最多漂移半个采样点
+    （200 Hz 下 2.5 ms），且慢约 10 倍。调用前信号已低通到新 Nyquist 的 80% 以下，这里的滤波器只负责挡住镜像和混叠。"""
+    n = int(round(x.shape[-1] * fs_out / fs))
+    ratio = fs_out / fs
+    for limit in (1000, 10000, 100000, 300000):                           # 用够精确的最小分数：全程累计误差 <0.01 个采样点
+        r = Fraction(ratio).limit_denominator(limit)
+        if abs(float(r) / ratio - 1) * max(n, 1) < 0.01:
+            break
+    m = max(r.numerator, r.denominator)
+    taps = signal.firwin(2 * 16 * m + 1, 0.94 / m, window=("kaiser", 6.0))        # 通带到 0.88 Nyquist，阻带约 -63 dB
+    y = signal.resample_poly(x, r.numerator, r.denominator, axis=-1, window=taps, padtype="line")
+    return y[..., :n] if y.shape[-1] >= n else np.pad(y, [(0, 0)] * (y.ndim - 1) + [(0, n - y.shape[-1])], mode="edge")
 
 
 def _line_plan(get, C, T, fs, seconds=120.0):
@@ -71,7 +91,7 @@ def _chunk(x, fs, prof, plan):
             x = mne.filter.notch_filter(x, fs, np.array(freqs), phase="zero", verbose="ERROR")
     elif prof["line"] == "sinefit" and plan["f0"] is not None and plan["channels"].any():
         n_h = max(int((min(prof["fs"], fs) / 2 * 0.98) // plan["f0"]), 1)
-        x[plan["channels"]] = linefit.remove_line_sinusoid(x[plan["channels"]], fs, plan["f0"], n_harm=n_h, f_split=1e9)
+        x[plan["channels"]] = linefit.remove_line_fast(x[plan["channels"]], fs, plan["f0"], n_harm=n_h)
 
     low, high = prof["band"]
     if high is not None and high >= fs / 2:
@@ -79,7 +99,7 @@ def _chunk(x, fs, prof, plan):
     if low is not None or high is not None:
         x = mne.filter.filter_data(x, fs, low, high, l_trans_bandwidth=prof.get("l_trans", "auto"), verbose="ERROR")
     if abs(fs - prof["fs"]) > 1e-9:
-        x = mne.filter.resample(x, up=float(prof["fs"]), down=float(fs), verbose="ERROR")
+        x = resample(x, fs, float(prof["fs"]))
 
     active = (flags & qc.FLAT) == 0 if flags.shape[1] else None
     center, scale, flat = _scale(x, active)
