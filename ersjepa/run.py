@@ -31,12 +31,13 @@ from . import __version__, drive, fetch, plan, report, sources, store, worker
 
 class Log:
     def __init__(self, path):
-        self.path, self.lock = path, threading.Lock()
+        self.path, self.lock, self.last = path, threading.Lock(), time.time()
         os.makedirs(os.path.dirname(path), exist_ok=True)
 
     def __call__(self, *a):
         line = time.strftime("%m-%d %H:%M:%S ") + " ".join(str(x) for x in a)
         with self.lock:
+            self.last = time.time()
             print(line, flush=True)
             with open(self.path, "a", encoding="utf-8") as f:
                 f.write(line + "\n")
@@ -92,6 +93,17 @@ class Pool:
             self.ex.shutdown(wait=False, cancel_futures=True)
 
 
+def folder_bytes(path):
+    n = 0
+    for d, _, fs in os.walk(path):
+        for f in fs:
+            try:
+                n += os.path.getsize(os.path.join(d, f))
+            except OSError:                                               # 刚被删掉或改名
+                pass
+    return n
+
+
 def free_gb(path):
     return shutil.disk_usage(path).free / 1e9
 
@@ -109,6 +121,7 @@ class Dataset:
         self.proc_dir = os.path.join(a.root, "processed", self.uid)
         self.stop = threading.Event()
         self.error = None
+        self.step = "还没开始处理"
 
     # ---------- 计划 ----------
     def make_plan(self):
@@ -228,7 +241,8 @@ class Dataset:
     def _process(self, name, units, folder):
         w = store.BatchWriter(folder, name)
         failed, previews, empty = [], [], 0
-        for t, r in self.pool.map(self.tasks(units), self.log):
+        for k, (t, r) in enumerate(self.pool.map(self.tasks(units), self.log)):
+            self.step = f"{name} 已处理 {k + 1}/{len(units)} 条"
             if "error" in r:
                 failed.append({k: r.get(k) for k in ("record", "error", "trace")})
                 continue
@@ -268,9 +282,28 @@ class Dataset:
         """已全部完成（质量报告也出了）的数据集，重启后直接跳过。"""
         return os.path.exists(os.path.join(self.state, "finished.json"))
 
+    def _watch(self, over, quiet=600, tick=30, gap=10):
+        """十分钟没有新日志就报一次进度。来源限速时一批要下几个小时，没有这一行分不清是慢还是卡死。"""
+        while not over.wait(tick):
+            if time.time() - self.log.last < quiet:
+                continue
+            a, t = folder_bytes(self.src), time.time()
+            if over.wait(gap):
+                return
+            b = folder_bytes(self.src)
+            self.log(f"[{self.uid}] 还在跑：本地原始文件 {b / 1e9:.2f} GB，{(b - a) / 1e6 / (time.time() - t):+.2f} MB/s；{self.step}")
+
     def run(self):
         if self.finished():
             return True
+        over = threading.Event()
+        threading.Thread(target=self._watch, args=(over,), daemon=True).start()
+        try:
+            return self._run()
+        finally:
+            over.set()
+
+    def _run(self):
         pl = self.make_plan()
         done = self.done()
         todo = [b for b in pl["batches"] if b["name"] not in done][: self.a.max_batches or None]
