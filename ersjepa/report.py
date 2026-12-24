@@ -85,8 +85,11 @@ def write(folder, uid, name, groups, records, errors, previews, extra):
     s = dict(dataset=uid, name=name, **summary(groups, records, errors), **extra)
     if errors:
         s["errors"] = [{k: e.get(k) for k in ("record", "error")} for e in errors[:50]]
+    if previews:
+        try:
+            figure(previews, uid, os.path.join(folder, f"{uid}.png"))
+        except Exception as e:                                            # 图画不出来不影响数据
+            s["figure_error"] = f"{type(e).__name__}: {str(e)[:200]}"
     with open(os.path.join(folder, f"{uid}.json"), "w", encoding="utf-8") as f:
         json.dump(s, f, ensure_ascii=False, indent=1, default=str)
-    if previews:
-        figure(previews, uid, os.path.join(folder, f"{uid}.png"))
     return s

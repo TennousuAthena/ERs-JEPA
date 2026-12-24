@@ -27,7 +27,7 @@ def _psd(x, fs):
     from scipy.signal import welch
     n = int(min(x.size, max(fs * 4, 256)))
     f, p = welch(x, fs=fs, nperseg=n)
-    return f.astype(np.float32), p.astype(np.float32)
+    return f.astype(np.float32), p.astype(np.float64)                     # 单位写错的数据幅度可达 1e23，平方后单精度会溢出
 
 
 def _preview(g, r, prof):
