@@ -260,6 +260,14 @@ def _peak(P, i0, i1):
     return float(j)
 
 
+def _tones(freqs, W, fs):
+    """exp(-2πi f k / fs)，k = 0…W-1。把 k 拆成 粗步×块长 + 细步，两张小表相乘，比逐点算指数快数倍。"""
+    B = int(np.sqrt(W)) + 1
+    f = -2j * np.pi * np.asarray(freqs)[:, None] / fs
+    coarse, fine = np.exp(f * (np.arange(-(-W // B)) * B)), np.exp(f * np.arange(B))
+    return (coarse[:, :, None] * fine[:, None, :]).reshape(len(freqs), -1)[:, :W]
+
+
 def remove_line_fast(x, fs, f0, n_harm, win_s=10.0, nyq_guard=0.95, half=5.0, max_ch=8, span=0.2, span0=0.05, span_h=0.01, pad=4):
     """remove_line_sinusoid（不分谐波窗长）的快速版：同样是 50% 重叠的 win_s 窗、窗内逐谐波精修频率、Hann 交叉淡入淡出。
     各谐波相隔 ≥50 Hz、窗长 10 s 时彼此正交，系数用投影直接算，不解最小二乘；频率精修共用一次补零 FFT。"""
@@ -277,7 +285,6 @@ def remove_line_fast(x, fs, f0, n_harm, win_s=10.0, nyq_guard=0.95, half=5.0, ma
         starts.append(T - W)
     win = np.hanning(W + 2)[1:-1]
     taper = np.hanning(W)
-    t = np.arange(W) / fs
     nfft = sfft.next_fast_len(int(pad * W), real=True)
     df = fs / nfft
     grid = np.linspace(f0 - span, f0 + span, 161)
@@ -295,7 +302,7 @@ def remove_line_fast(x, fs, f0, n_harm, win_s=10.0, nyq_guard=0.95, half=5.0, ma
             c, sp = h * fw, span0 + span_h * h
             i0, i1 = max(int((c - sp) / df), 1), min(int((c + sp) / df) + 2, len(P) - 1)
             fh.append(_peak(P, i0, i1) * df if i1 > i0 + 1 else c)
-        A = np.exp(-2j * np.pi * np.outer(np.array(fh), t))                # (谐波, 窗)
+        A = _tones(fh, W, fs)                                              # (谐波, 窗)
         coef = 2.0 / W * (seg @ A.T)                                       # (通道, 谐波)
         acc[:, s:s + W] += (coef @ A.conj()).real * win
         wsum[s:s + W] += win
